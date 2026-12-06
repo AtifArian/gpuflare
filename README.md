@@ -18,7 +18,7 @@ A real benchmark, from the script this project grew out of:
 
 (1392 frames, 1080x1920, Eevee. The $1.50 included a 9-10 min CPU video join; gpuflare does the join on your own PC instead, only if you ask, so no cloud time is spent on it.)
 
-![Sample frames from a 1080x1920 Eevee animation](docs/img/sample-renders.jpg)
+![Sample frames from a 1080x1920 Eevee animation](https://raw.githubusercontent.com/AtifArian/gpuflare/main/docs/img/sample-renders.jpg)
 
 *Sample frames from a 1080x1920 Eevee animation of the kind this was built for.*
 
@@ -32,10 +32,10 @@ Pick any GPU Modal offers (T4, L4, A10, L40S, A100, H100, ...) and how many.
 
 ## Install
 
-Python 3.10+ is required. Until the first release is on PyPI, install from a clone:
+Python 3.10+ is required.
 
 ```powershell
-pipx install .
+pipx install gpuflare
 modal setup
 gpuflare doctor
 ```
