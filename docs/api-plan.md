@@ -104,7 +104,7 @@ Modal calls, the local Blender check, `ffmpeg`, file hashing and uploads are all
 
 1. Engine gaps in section 1 (run ids, lifecycle, frame progress, `preflight`, log iterator, error type), with tests that use no Modal.
 2. `api.py` with the endpoints and token/origin guard; tests with FastAPI's test client and a fake engine.
-3. `gpuflare ui` and a throwaway minimal HTML page to prove the loop (start, watch, cancel, pull).
+3. `gpuflare ui` and a throwaway minimal HTML page to prove the loop (start, watch, cancel, pull). **Done:** `gpuflare ui` serves `src/gpuflare/web/index.html` at `/` (public, no secret in it, strict CSP); the token arrives in the URL fragment, is cleared from the address bar at once and kept only in memory. Checked live in a browser: setup, free check, run, status, log replay, pull, frame preview (fetched with the header and shown as a blob) and the Blender-mode toggle. Not yet exercised live from the page: the Test render, Join and Cancel buttons (their endpoints were checked through the API).
 4. Real React/Tailwind UI from your Figma design.
 5. Tauri shell.
 

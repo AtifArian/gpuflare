@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gpuflare</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; max-width: 980px; margin: 1.5rem auto; padding: 0 1rem; color: #1b1f24; }
+  h1 small { font-size: .55em; color: #777; font-weight: normal; }
+  fieldset { border: 1px solid #ccd; margin: 1rem 0; padding: .75rem 1rem; }
+  legend { font-weight: 600; }
+  label { display: inline-block; margin: .25rem 1rem .25rem 0; }
+  input, select { font: inherit; padding: .2rem .35rem; }
+  input.wide { width: 24rem; }
+  button { font: inherit; padding: .3rem .8rem; cursor: pointer; }
+  pre { background: #f5f6f8; padding: .5rem; overflow: auto; max-height: 14rem; margin: .5rem 0; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: .2rem .5rem; border-bottom: 1px solid #e3e5e8; }
+  tr.run { cursor: pointer; } tr.run:hover, tr.sel { background: #eef3ff; }
+  .ok { color: #0a7d32; } .bad { color: #b3261e; } .warn { color: #8a5a00; } .muted { color: #777; }
+  progress { width: 18rem; }
+  img { max-width: 220px; border: 1px solid #ccd; display: block; margin-top: .5rem; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>gpuflare <small>throwaway proof-of-loop page: the real UI replaces this</small></h1>
+<div id="banner" class="bad hidden"></div>
+
+<fieldset><legend>Setup</legend><div id="doctor" class="muted">checking...</div></fieldset>
+
+<fieldset><legend>New job</legend>
+  <label>What <select id="mode"><option value="script">Run a script / notebook</option><option value="blender">Render a Blender file</option></select></label>
+  <label>GPU <select id="gpu"></select></label>
+  <label>Max spend $ <input id="max_cost" type="number" step="0.05" min="0.05" value="0.25" style="width:5rem"></label><br>
+  <label>File path <input id="entry" class="wide" placeholder="C:/path/to/script.py or scene.blend"></label><br>
+  <span id="blenderOnly" class="hidden">
+    <label>First frame <input id="frame_start" type="number" value="1" style="width:6rem"></label>
+    <label>Last frame <input id="frame_end" type="number" value="250" style="width:6rem"></label>
+    <label>GPUs <input id="count" type="number" min="1" value="10" style="width:4rem"></label><br>
+  </span>
+  <span id="scriptOnly">
+    <label>Data folder <input id="data" class="wide" placeholder="(optional)"></label><br>
+    <label>requirements.txt <input id="requirements" class="wide" placeholder="(optional)"></label><br>
+  </span>
+  <button id="btnCheck">Check (free)</button>
+  <button id="btnTest" class="hidden">Test render (a few cents)</button>
+  <button id="btnRun">Run</button>
+  <div id="pf"></div>
+</fieldset>
+
+<fieldset><legend>Runs</legend>
+  <table><thead><tr><th>id</th><th>state</th><th>mode</th><th>gpu</th><th>started</th><th>job</th></tr></thead><tbody id="runs"></tbody></table>
+</fieldset>
+
+<fieldset id="detail" class="hidden"><legend>Run <span id="dId"></span></legend>
+  <div>State: <b id="dState"></b> <span id="dErr" class="bad"></span></div>
+  <div id="dContainers" class="muted"></div>
+  <div id="dFramesRow" class="hidden"><progress id="dBar" max="1" value="0"></progress> <span id="dFrames"></span></div>
+  <div id="dCost" class="muted"></div>
+  <div id="dEstimate"></div>
+  <button id="btnCancel">Cancel</button>
+  <pre id="dLogs"></pre>
+  <div>
+    <label>Download to <input id="dest" class="wide" value="gpuflare-out"></label>
+    <button id="btnPull">Pull results</button> <span id="dPull" class="muted"></span>
+  </div>
+  <div id="blenderTools" class="hidden">
+    <label>Preview frame <input id="pframe" type="number" min="0" style="width:6rem"></label>
+    <button id="btnPreview">Show</button>
+    <button id="btnJoin">Join frames into mp4 (on this PC)</button> <span id="dJoin" class="muted"></span>
+    <img id="pimg" alt="" class="hidden">
+  </div>
+</fieldset>
+
+<script>
+"use strict";
+let TOKEN = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+history.replaceState(null, "", location.pathname);       // the token never stays in the address bar or history
+const $ = id => document.getElementById(id);
+const text = (el, s) => { el.textContent = s; };          // untrusted text (logs, paths) always goes through textContent
+let current = null, streamAbort = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch("/api" + path, { ...opts, headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json", ...(opts.headers || {}) } });
+  if (!r.ok) {
+    let msg = r.status + " " + r.statusText;
+    try { const j = await r.json(); msg = (j.error && j.error.message) || (Array.isArray(j.detail) ? j.detail.map(d => d.loc.join(".") + ": " + d.msg).join("; ") : j.detail) || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return r;
+}
+
+// EventSource cannot send an Authorization header, so read the SSE stream with fetch.
+async function sse(path, onEvent, signal) {
+  const r = await api(path, { signal });
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      let ev = "message", data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) ev = line.slice(7);
+        else if (line.startsWith("data: ")) data += line.slice(6);
+      }
+      if (data) onEvent(ev, JSON.parse(data));
+    }
+  }
+}
+
+function jobFromForm() {
+  const mode = $("mode").value, j = { mode, gpu: $("gpu").value, max_cost: parseFloat($("max_cost").value), entry: $("entry").value.trim() };
+  if (mode === "blender") { j.frame_start = +$("frame_start").value; j.frame_end = +$("frame_end").value; j.count = +$("count").value; }
+  else { j.data = $("data").value.trim(); j.requirements = $("requirements").value.trim(); }
+  return j;
+}
+
+function showMsg(el, lines, cls) {
+  el.replaceChildren(...lines.map(l => { const d = document.createElement("div"); d.className = cls; d.textContent = l; return d; }));
+}
+
+async function check() {
+  try {
+    const pf = await (await api("/jobs/preflight", { method: "POST", body: JSON.stringify(jobFromForm()) })).json();
+    const box = $("pf"); box.replaceChildren();
+    for (const e of pf.errors) { const d = document.createElement("div"); d.className = "bad"; d.textContent = "error: " + e; box.append(d); }
+    for (const w of pf.warnings) { const d = document.createElement("div"); d.className = "warn"; d.textContent = "warning: " + w; box.append(d); }
+    const d = document.createElement("div"); d.className = pf.ok ? "ok" : "bad";
+    d.textContent = (pf.ok ? "Ready. " : "Not ready. ") + "cap " + (pf.detected.cap_seconds || "?") + " s per container, " + (pf.detected.containers || "?") + " container(s)";
+    box.append(d);
+    return pf.ok;
+  } catch (e) { showMsg($("pf"), [e.message], "bad"); return false; }
+}
+
+async function startJob(path) {
+  if (path === "/jobs" && !(await check())) return;
+  try {
+    const run = await (await api(path, { method: "POST", body: JSON.stringify(jobFromForm()) })).json();
+    await refreshRuns(); select(run.id);
+  } catch (e) { showMsg($("pf"), [e.message], "bad"); }
+}
+
+async function refreshRuns() {
+  const runs = await (await api("/runs")).json();
+  const tb = $("runs"); tb.replaceChildren();
+  for (const r of runs) {
+    const tr = document.createElement("tr"); tr.className = "run" + (current === r.id ? " sel" : "");
+    for (const v of [r.id, r.state + (r.kind === "test" ? " (test)" : ""), r.mode, r.gpu, new Date(r.started * 1000).toLocaleTimeString(), r.job]) {
+      const td = document.createElement("td"); td.textContent = v; tr.append(td);
+    }
+    tr.onclick = () => select(r.id); tb.append(tr);
+  }
+}
+
+function renderRun(r) {
+  $("detail").classList.remove("hidden");
+  text($("dId"), r.id); text($("dState"), r.state);
+  text($("dErr"), r.error ? " - " + r.error.message : "");
+  $("blenderTools").classList.toggle("hidden", r.mode !== "blender" || r.kind === "test");
+  const e = r.estimate;
+  if (e && !e.error) {
+    const p = e.projected;
+    text($("dEstimate"), `Estimate for the full job: ${e.s_per_frame.toFixed(2)} s/frame, startup ${e.startup_s.toFixed(0)} s -> ` +
+      `${(p.seconds_per_container / 60).toFixed(1)} min on ${p.containers} GPU(s), about $${p.cost_low.toFixed(2)} to $${p.cost_high.toFixed(2)} (GPU only, approximate)`);
+  } else text($("dEstimate"), e && e.error ? e.error : "");
+  if (r.join) text($("dJoin"), r.join.state + (r.join.output ? ": " + r.join.output : "") + (r.join.error ? ": " + r.join.error : ""));
+}
+
+function renderStatus(s) {
+  text($("dState"), s.state);
+  const c = s.containers;
+  text($("dContainers"), `${c.done}/${c.total} containers done, ${c.running} running, ${c.failed} failed, ${(s.elapsed_s / 60).toFixed(1)} min`);
+  text($("dCost"), s.state === "running" ? `about $${s.cost_so_far.toFixed(2)} so far (GPU only, approximate)` : "");
+  const f = s.frames;
+  $("dFramesRow").classList.toggle("hidden", !f || f.done === null);
+  if (f && f.done !== null) { $("dBar").max = f.total; $("dBar").value = f.done; text($("dFrames"), `${f.done}/${f.total} frames`); }
+}
+
+async function select(id) {
+  if (streamAbort) streamAbort.abort();
+  current = id; text($("dLogs"), ""); text($("dPull"), ""); $("pimg").classList.add("hidden");
+  refreshRuns();
+  const r = await (await api("/runs/" + id)).json();
+  renderRun(r); renderStatus(r.status);
+  streamAbort = new AbortController();
+  sse(`/runs/${id}/events`, (ev, d) => {
+    if (current !== id) return;
+    if (ev === "log") { const L = $("dLogs"); L.textContent += d.line + "\n"; L.scrollTop = L.scrollHeight; }
+    else if (ev === "status") renderStatus(d);
+    else if (ev === "done") api("/runs/" + id).then(x => x.json()).then(x => { renderRun(x); refreshRuns(); });
+  }, streamAbort.signal).catch(e => { if (e.name !== "AbortError") text($("dErr"), " - " + e.message); });
+}
+
+async function pull() {
+  const id = current; text($("dPull"), "starting...");
+  try {
+    await api(`/runs/${id}/pull`, { method: "POST", body: JSON.stringify({ dest: $("dest").value.trim() }) });
+    await sse(`/runs/${id}/pull/events`, (ev, d) => {
+      if (ev === "pull_progress") text($("dPull"), `${d.files_done}/${d.files_total} files (${(d.bytes_done / 1e6).toFixed(0)}/${(d.bytes_total / 1e6).toFixed(0)} MB)`);
+      else if (ev === "pull_done") text($("dPull"), "done: " + d.dest);
+      else if (ev === "pull_error") text($("dPull"), "error: " + d.message);
+    });
+  } catch (e) { text($("dPull"), "error: " + e.message); }
+}
+
+async function preview() {
+  try {
+    const r = await api(`/runs/${current}/preview?frame=${+$("pframe").value}`);   // fetched with the header, shown as a blob
+    const img = $("pimg"); img.src = URL.createObjectURL(await r.blob()); img.classList.remove("hidden");
+  } catch (e) { text($("dJoin"), e.message); }
+}
+
+async function join() {
+  try { await api(`/runs/${current}/join`, { method: "POST" }); text($("dJoin"), "joining..."); const id = current;
+    const t = setInterval(async () => { const r = await (await api("/runs/" + id)).json(); renderRun(r); if (!r.join || r.join.state !== "running") clearInterval(t); }, 1500);
+  } catch (e) { text($("dJoin"), e.message); }
+}
+
+function modeChanged() {
+  const b = $("mode").value === "blender";
+  $("blenderOnly").classList.toggle("hidden", !b); $("btnTest").classList.toggle("hidden", !b); $("scriptOnly").classList.toggle("hidden", b);
+  $("gpu").value = b ? "L40S" : "T4"; $("max_cost").value = b ? "5" : "0.25";
+}
+
+async function init() {
+  if (!TOKEN) { const b = $("banner"); b.classList.remove("hidden"); text(b, "No token. Start this page with `gpuflare ui`, which opens it with the token."); return; }
+  $("mode").onchange = modeChanged; $("btnCheck").onclick = check;
+  $("btnRun").onclick = () => startJob("/jobs"); $("btnTest").onclick = () => startJob("/jobs/test-render");
+  $("btnCancel").onclick = async () => { try { const r = await (await api(`/runs/${current}/cancel`, { method: "POST" })).json(); text($("dState"), r.state); refreshRuns(); } catch (e) { text($("dErr"), " - " + e.message); } };
+  $("btnPull").onclick = pull; $("btnPreview").onclick = preview; $("btnJoin").onclick = join;
+  try {
+    const g = await (await api("/gpus")).json();
+    for (const x of g.gpus) { const o = document.createElement("option"); o.value = o.textContent = x.name; $("gpu").append(o); }
+    modeChanged();
+    const d = await (await api("/doctor")).json();
+    showMsg($("doctor"), d.checks.map(c => (c.ok ? "OK   " : "FAIL ") + c.message).concat([d.note]), "muted");
+    refreshRuns(); setInterval(refreshRuns, 5000);
+  } catch (e) { const b = $("banner"); b.classList.remove("hidden"); text(b, "Cannot reach the API: " + e.message); }
+}
+init();
+</script>
+</body>
+</html>

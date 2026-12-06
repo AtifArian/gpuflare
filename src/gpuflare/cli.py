@@ -57,6 +57,15 @@ def serve(port: int = typer.Option(0, help="0 = pick a free port"),
 
 
 @app.command()
+def ui(port: int = typer.Option(0, help="0 = pick a free port"),
+       no_browser: bool = typer.Option(False, "--no-browser", help="Print the URL instead of opening the browser")):
+    """Open the local dashboard in your browser (needs `pip install "gpuflare[ui]"`)."""
+    _need_modal()
+    from .server import serve as _serve
+    _serve(port=port, ui=True, open_browser=not no_browser)
+
+
+@app.command()
 def prompt(mode: str = typer.Argument("script", help="script | blender")):
     """Print the copy-paste AI prompt / checklist for a mode."""
     typer.echo((Path(__file__).parent / "prompts" / f"{mode}.md").read_text(encoding="utf-8"))

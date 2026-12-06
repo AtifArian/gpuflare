@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import sys
 import threading
+import webbrowser
 
 from . import __version__
 from .errors import GpuflareError
@@ -21,13 +23,18 @@ from .errors import GpuflareError
 TOKEN_ENV = "GPUFLARE_TOKEN"
 
 
-def serve(host: str = "127.0.0.1", port: int = 0, allow_origins: list[str] | None = None) -> None:
+def serve(host: str = "127.0.0.1", port: int = 0, allow_origins: list[str] | None = None,
+          ui: bool = False, open_browser: bool = True) -> None:
+    """ui=True: also serve the dashboard page at / and (unless open_browser is False) open it in the browser.
+    The token then comes from GPUFLARE_TOKEN if set, else a fresh random one that only goes into the URL fragment."""
     try:
         import uvicorn
         from .api import create_app
     except ImportError as e:
         raise GpuflareError("ui_not_installed", 'The API needs extra packages: pip install "gpuflare[ui]"') from e
     token = os.environ.get(TOKEN_ENV, "")
+    if ui and not token:
+        token = secrets.token_urlsafe(24)
     if len(token) < 16:
         raise GpuflareError("no_token", f"Set {TOKEN_ENV} to a random secret of at least 16 characters.")
 
@@ -43,11 +50,16 @@ def serve(host: str = "127.0.0.1", port: int = 0, allow_origins: list[str] | Non
         real_stdout.write(json.dumps({"event": "ready", "port": bound, "version": __version__}) + "\n")
         real_stdout.flush()
         sys.stdout = sys.stderr          # from here on, stray prints (Modal output) must not corrupt stdout
+        if ui:
+            url = f"http://127.0.0.1:{bound}/#token={token}"
+            print(f"gpuflare dashboard: {url}\n(press Ctrl+C to stop)", file=sys.stderr, flush=True)
+            if open_browser:
+                webbrowser.open(url)
 
-    app = create_app(token, origins, on_startup=ready)
+    app = create_app(token, origins, on_startup=ready, ui=ui)
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
 
-    if not sys.stdin.isatty():
+    if not ui and not sys.stdin.isatty():
         def watch_parent():
             try:
                 sys.stdin.read()          # blocks until the parent closes the pipe

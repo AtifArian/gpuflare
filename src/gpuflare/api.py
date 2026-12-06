@@ -18,7 +18,7 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import __version__, doctor as _doctor, media, plan, state
@@ -42,8 +42,14 @@ def run_view(run: dict) -> dict:
     return v
 
 
+WEB = Path(__file__).parent / "web"
+# The throwaway page uses inline script/style; the real Vite build will use hashed files and a stricter policy.
+UI_CSP = ("default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob:; "
+          "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
 def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Callable[[], None] | None = None,
-               workers: int = 4) -> FastAPI:
+               workers: int = 4, ui: bool = False) -> FastAPI:
     if engine is None:
         from . import engine as _engine
         engine = _engine
@@ -287,6 +293,13 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         return FileResponse(f, media_type="image/png")
 
     app.include_router(api)
+    if ui:
+        page = (WEB / "index.html").read_text(encoding="utf-8")     # static, holds no secret: the token arrives in the URL fragment
+
+        @app.get("/", include_in_schema=False)
+        def index():
+            return HTMLResponse(page, headers={"Content-Security-Policy": UI_CSP, "X-Content-Type-Options": "nosniff",
+                                               "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     return app
 
 

@@ -235,3 +235,21 @@ def test_png_complete(tmp_path):
     f.write_bytes(b"not a png at all, just some text padding.......")
     assert not media.png_complete(f)
     assert not media.png_complete(tmp_path / "missing.png")
+
+
+# ---- dashboard page ----------------------------------------------------------------------------------------
+def test_ui_page_served_without_auth_and_without_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPUFLARE_HOME", str(tmp_path / "gf"))
+    with TestClient(create_app(TOKEN, [ORIGIN], engine=FakeEngine(), ui=True)) as c:
+        r = c.get("/")
+        assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+        assert TOKEN not in r.text                                   # the token only ever travels in the URL fragment
+        assert "default-src 'self'" in r.headers["content-security-policy"]
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.headers["cache-control"] == "no-store"
+        assert "innerHTML" not in r.text                             # untrusted text (logs, paths) must use textContent
+        assert c.get("/api/runs").status_code == 401                 # the page is public, the API is not
+
+
+def test_no_page_unless_ui_enabled(client):
+    assert client.get("/").status_code == 404

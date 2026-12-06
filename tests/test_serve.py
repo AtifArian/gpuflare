@@ -75,3 +75,29 @@ def test_sidecar_contract():
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def test_ui_command_serves_page_and_token_from_url_works():
+    import re
+    env = {**os.environ}
+    env.pop("GPUFLARE_TOKEN", None)
+    p = subprocess.Popen([sys.executable, "-c", CODE, "ui", "--no-browser"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        port = json.loads(_first_line(p))["port"]
+        err = []
+        t = threading.Thread(target=lambda: err.extend([p.stderr.readline(), p.stderr.readline()]), daemon=True)
+        t.start()
+        t.join(20)
+        m = re.search(r"#token=(\S+)", "".join(err))
+        assert m, f"no dashboard URL on stderr: {err!r}"
+        token = m.group(1)
+        s, h, body = _req(port, "/")
+        assert s == 200 and b"gpuflare" in body and token.encode() not in body
+        assert "content-security-policy" in {k.lower() for k in h}
+        assert _req(port, "/api/gpus")[0] == 401
+        assert _req(port, "/api/gpus", token)[0] == 200
+        # same-origin browser calls carry an Origin header: the page's own origin must be accepted
+        assert _req(port, "/api/gpus", token, headers={"Origin": f"http://127.0.0.1:{port}"})[0] == 200
+    finally:
+        p.kill()
