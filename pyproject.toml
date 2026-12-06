@@ -18,7 +18,7 @@ Homepage = "https://github.com/AtifArian/gpuflare"
 dev = ["pytest"]
 
 [project.scripts]
-gpuflare = "gpuflare.cli:app"
+gpuflare = "gpuflare.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gpuflare"]

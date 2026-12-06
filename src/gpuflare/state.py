@@ -1,23 +1,69 @@
 """Local run registry so status/logs/cancel/pull work after the CLI exits."""
+from __future__ import annotations
+
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 
-FILE = Path(".gpuflare") / "runs.json"
+from .errors import GpuflareError
+
+FINAL = ("done", "failed", "cancelled", "capped")
+
+
+def _file() -> Path:
+    return Path(os.environ.get("GPUFLARE_HOME", ".gpuflare")) / "runs.json"
 
 
 def _all() -> list[dict]:
-    return json.loads(FILE.read_text()) if FILE.exists() else []
+    f = _file()
+    runs = json.loads(f.read_text()) if f.exists() else []
+    for r in runs:  # runs saved by v0.1 dev builds have no id/state
+        r.setdefault("id", (r.get("app_id") or uuid.uuid4().hex)[-8:])
+        r.setdefault("state", "running")
+    return runs
+
+
+def _save(runs: list[dict]) -> None:
+    f = _file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(runs, indent=2))
 
 
 def add(app_name: str, call_ids: list[str], volume: str, gpu: str, count: int, **extra) -> dict:
-    run = {"app": app_name, "calls": call_ids, "volume": volume, "gpu": gpu,
-           "count": count, "started": time.time(), **extra}
-    FILE.parent.mkdir(exist_ok=True)
-    FILE.write_text(json.dumps(_all() + [run], indent=2))
+    run = {"id": uuid.uuid4().hex[:8], "state": "running", "app": app_name, "calls": call_ids,
+           "volume": volume, "gpu": gpu, "count": count, "started": time.time(), **extra}
+    _save(_all() + [run])
     return run
 
 
-def latest() -> dict | None:
+def list_runs() -> list[dict]:
+    return list(reversed(_all()))  # newest first
+
+
+def get(run_id: str | None = None) -> dict:
+    runs = _all()
+    if not runs:
+        raise GpuflareError("no_runs", "No runs yet. Start one with: gpuflare run job.toml")
+    if run_id is None:
+        return runs[-1]
+    for r in runs:
+        if r["id"] == run_id:
+            return r
+    raise GpuflareError("unknown_run", f"No run with id {run_id!r}. See: gpuflare runs")
+
+
+def update(run_id: str, **fields) -> dict:
+    runs = _all()
+    for r in runs:
+        if r["id"] == run_id:
+            r.update(fields)
+            _save(runs)
+            return r
+    raise GpuflareError("unknown_run", f"No run with id {run_id!r}.")
+
+
+def latest() -> dict | None:  # kept for callers that want "no runs" without an exception
     runs = _all()
     return runs[-1] if runs else None

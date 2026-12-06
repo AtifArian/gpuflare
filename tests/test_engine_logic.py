@@ -1,0 +1,85 @@
+"""Engine-side logic that needs no Modal account."""
+import pytest
+
+from gpuflare import plan, preflight, state
+from gpuflare.errors import GpuflareError
+from gpuflare.job import Job
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPUFLARE_HOME", str(tmp_path / "gf"))
+
+
+def test_state_ids_lifecycle_and_lookup():
+    a = state.add("app-a", ["c1"], "vol", "T4", 1, job="a")
+    b = state.add("app-b", ["c2"], "vol", "L4", 1, job="b")
+    assert a["id"] != b["id"] and a["state"] == "running"
+    assert state.get()["id"] == b["id"]                      # default = latest
+    assert state.get(a["id"])["job"] == "a"
+    assert [r["id"] for r in state.list_runs()] == [b["id"], a["id"]]  # newest first
+    state.update(a["id"], state="done")
+    assert state.get(a["id"])["state"] == "done"
+    with pytest.raises(GpuflareError) as e:
+        state.get("nope")
+    assert e.value.code == "unknown_run"
+
+
+def test_state_no_runs_is_an_error():
+    with pytest.raises(GpuflareError) as e:
+        state.get()
+    assert e.value.code == "no_runs"
+
+
+def test_cap_seconds_and_containers():
+    job = Job(mode="blender", gpu="L40S", count=10, max_cost=5.0, entry="x.blend", frame_start=1, frame_end=1392)
+    assert len(plan.frame_ranges(job)) == 10
+    cap = plan.cap_seconds(job, 10)
+    assert cap == int(5.0 / (10 * plan.rate("L40S")))
+    assert cap > 360                                         # covers the 6-minute benchmark chunk
+    assert len(plan.frame_ranges(Job(mode="script", entry="a.py", count=4))) == 1
+
+
+def test_derive_state():
+    from gpuflare.engine import derive_state
+    assert derive_state(0, 0, 0, 2, "running") == "running"
+    assert derive_state(2, 0, 0, 0, "running") == "done"
+    assert derive_state(1, 1, 0, 0, "running") == "failed"
+    assert derive_state(1, 0, 1, 0, "running") == "capped"
+    assert derive_state(1, 0, 0, 1, "cancelled") == "cancelled"
+
+
+def test_preflight_script_syntax_and_missing_files(tmp_path):
+    bad = tmp_path / "bad.py"
+    bad.write_text("print('a'\n")
+    pf = preflight.preflight(Job(mode="script", entry=str(bad)))
+    assert not pf["ok"] and "Syntax error" in pf["errors"][0]
+    pf = preflight.preflight(Job(mode="script", entry=str(tmp_path / "nope.py")))
+    assert not pf["ok"] and "not found" in pf["errors"][0]
+    good = tmp_path / "good.py"
+    good.write_text("print(1)\n")
+    pf = preflight.preflight(Job(mode="script", entry=str(good), data=str(tmp_path / "nodata")))
+    assert not pf["ok"] and "Data folder" in pf["errors"][0]
+    pf = preflight.preflight(Job(mode="script", entry=str(good)))
+    assert pf["ok"] and pf["detected"]["containers"] == 1
+
+
+def test_preflight_blender_warnings(tmp_path, monkeypatch):
+    f = tmp_path / "s.blend"
+    f.write_bytes(b"BLENDER17-01v0502" + b"\0" * 60)
+    monkeypatch.setattr(preflight, "unpacked_textures", lambda p: ["//tex/wood.png"])
+    job = Job(mode="blender", entry=str(f), count=10, frame_start=1, frame_end=30, min_chunk=20, max_cost=5.0)
+    pf = preflight.preflight(job)
+    assert pf["ok"] and pf["detected"]["blender_version"] == "5.2"
+    assert pf["detected"]["containers"] == 1
+    text = " ".join(pf["warnings"])
+    assert "Using 1 container" in text and "not packed" in text
+    monkeypatch.setattr(preflight, "unpacked_textures", lambda p: None)
+    assert "Texture check skipped" in " ".join(preflight.preflight(job)["warnings"])
+
+
+def test_preflight_tiny_cap_warns(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("print(1)\n")
+    pf = preflight.preflight(Job(mode="script", entry=str(f), gpu="H100", max_cost=0.05))
+    assert any("Spend cap" in w for w in pf["warnings"])

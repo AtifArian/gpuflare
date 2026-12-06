@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import typer
 
 from . import doctor as _doctor, state
+from .errors import GpuflareError
 from .job import Job, dump, load
 
 for _s in (sys.stdout, sys.stderr):  # Modal prints check marks; Windows cp1252 consoles crash on them
@@ -22,11 +24,16 @@ def _need_modal():
         typer.echo(bad[0]); raise typer.Exit(1)
 
 
-def _latest() -> dict:
-    r = state.latest()
-    if not r:
-        typer.echo("No runs yet. Use: gpuflare run job.toml"); raise typer.Exit(1)
-    return r
+RUN = typer.Option(None, "--run", "-r", help="Run id (default: the latest run). See `gpuflare runs`.")
+
+
+def main():
+    """Entry point: user-facing errors print one clean line instead of a traceback."""
+    try:
+        app()
+    except GpuflareError as e:
+        typer.echo(f"Error: {e.message}", err=True)
+        sys.exit(1)
 
 
 @app.command()
@@ -86,53 +93,84 @@ def new(out: str = "job.toml"):
     typer.echo(f"Saved {out}. Run it with: gpuflare run {out}")
 
 
+def _print_preflight(pf: dict) -> None:
+    for w in pf["warnings"]:
+        typer.echo(f"warning: {w}")
+    for e in pf["errors"]:
+        typer.echo(f"error: {e}")
+
+
+@app.command()
+def check(job_file: str = typer.Argument("job.toml")):
+    """Free pre-run check (no upload, no cost): file, Blender version, textures, script syntax, spend cap."""
+    from .preflight import preflight
+    pf = preflight(load(job_file))
+    _print_preflight(pf)
+    d = pf["detected"]
+    if d:
+        typer.echo("detected: " + ", ".join(f"{k}={v}" for k, v in d.items()))
+    typer.echo("OK" if pf["ok"] else "Not ready")
+    raise typer.Exit(0 if pf["ok"] else 1)
+
+
 @app.command()
 def run(job_file: str = typer.Argument("job.toml"), max_cost: float = typer.Option(None, "--max-cost")):
-    """Upload inputs and start the job (returns immediately)."""
+    """Check, upload inputs and start the job (returns immediately)."""
     _need_modal()
     from . import engine
+    from .preflight import preflight
     j = load(job_file)
     if max_cost:
         j.max_cost = max_cost
-    if j.count > 10:
-        typer.echo("note: Modal's Starter plan allows ~10 GPUs at once; extra chunks will queue.")
+    _print_preflight(preflight(j))
     r = engine.launch(j)
-    typer.echo(f"Started {len(r['calls'])} container(s) on {j.gpu}. Cap {r['timeout']}s each (max ${j.max_cost}).")
+    typer.echo(f"Started run {r['id']}: {len(r['calls'])} container(s) on {j.gpu}. Cap {r['timeout']}s each (max ${j.max_cost}).")
     typer.echo("Check: gpuflare status | gpuflare logs | gpuflare cancel | gpuflare pull")
 
 
 @app.command()
-def status():
+def runs():
+    """List your runs, newest first."""
+    for r in state.list_runs():
+        typer.echo(f"{r['id']}  {r['state']:<9} {r['mode']:<7} {r['gpu']:<5} {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['started']))}  {r['job']}")
+
+
+@app.command()
+def status(run_id: str = RUN):
     """Progress and approximate GPU cost so far."""
     _need_modal()
     from . import engine
-    s = engine.status(_latest())
-    cost = f"~${s['cost']:.2f} so far (GPU only, approx.)" if s["cost"] is not None else "finished"
-    typer.echo(f"{s['done']}/{s['total']} done, {s['running']} running, {s['failed']} failed, {s['elapsed']/60:.1f} min, {cost}")
+    r = state.get(run_id)
+    s = engine.status(r)
+    c = s["containers"]
+    frames = f", frames {s['frames']['done']}/{s['frames']['total']}" if s["frames"] and s["frames"]["done"] is not None else ""
+    cost = f"~${s['cost_so_far']:.2f} so far (GPU only, approx.)" if s["state"] == "running" else "finished"
+    typer.echo(f"{r['id']} {s['state']}: {c['done']}/{c['total']} done, {c['running']} running, {c['failed']} failed{frames}, "
+               f"{s['elapsed_s']/60:.1f} min, {cost}")
 
 
 @app.command()
-def logs():
-    """Stream logs of the latest run."""
-    import subprocess
-    subprocess.run([sys.executable, "-m", "modal", "app", "logs", _latest()["app_id"]])
+def logs(run_id: str = RUN):
+    """Stream logs of a run."""
+    from . import engine
+    for line in engine.log_lines(state.get(run_id)):
+        typer.echo(line)
 
 
 @app.command()
-def cancel():
-    """Stop the latest run."""
+def cancel(run_id: str = RUN):
+    """Stop a run."""
     _need_modal()
     from . import engine
-    engine.cancel(_latest()); typer.echo("Cancelled.")
+    engine.cancel(state.get(run_id)); typer.echo("Cancelled.")
 
 
 @app.command()
-def pull(dest: str = typer.Argument("gpuflare-out")):
+def pull(dest: str = typer.Argument("gpuflare-out"), run_id: str = RUN):
     """Download results; for renders, optionally join frames into a video LOCALLY."""
     _need_modal()
     from . import engine, join
-    r = _latest()
-    Path(dest).mkdir(parents=True, exist_ok=True)
+    r = state.get(run_id)
     engine.pull(r, dest)
     typer.echo(f"Downloaded to {dest}")
     if r["mode"] == "blender" and typer.confirm("Join frames into an mp4 on this PC (uses your CPU, no cloud cost)?", default=False):
