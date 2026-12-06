@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gpuflare"
+version = "0.1.0.dev0"
+description = "Run Blender renders and GPU scripts on Modal cloud GPUs, without being a cloud expert."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["modal>=1.0", "typer>=0.12", "questionary>=2.0", "zstandard>=0.22", "tomli>=2; python_version<'3.11'"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+gpuflare = "gpuflare.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gpuflare"]

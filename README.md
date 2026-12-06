@@ -1,0 +1,106 @@
+# gpuflare
+
+Use [Modal](https://modal.com) cloud GPUs from your own computer. Install, log in once, run. No cloud expertise needed.
+
+> **Status: early (v0.1, CLI only).** Blender rendering and "run my script on a GPU" are working and tested on Modal. A dashboard and a desktop app are planned.
+
+## What you can do with it
+
+### 1. Render Blender animations on many GPUs at once
+Blender (Eevee or Cycles) split across as many GPUs as you choose. Any renderer that runs headless on Linux can follow the same pattern.
+
+A real benchmark, from the script this project grew out of:
+
+| | Time | Cost |
+|---|---|---|
+| Local RTX 3060 | 56 min | - |
+| 10x L40S on Modal | about 6 min | about $1.50 |
+
+(1392 frames, 1080x1920, Eevee. The $1.50 included a 9-10 min CPU video join; gpuflare does the join on your own PC instead, only if you ask, so no cloud time is spent on it.)
+
+![Sample frames from a 1080x1920 Eevee animation](docs/img/sample-renders.jpg)
+
+*Sample frames from a 1080x1920 Eevee animation of the kind this was built for.*
+
+### 2. Run AI models and any Python script on a GPU
+Inference, Whisper, TTS, diffusion, LLMs, or a Kaggle notebook. Point gpuflare at a script, a data folder and a `requirements.txt`, pick a GPU, and the results come back to your PC.
+
+### 3. Long training or research runs
+Scripts get `/data` (inputs), `/results` (outputs) and `/ckpt` (checkpoints that persist between runs), so a run can resume where it stopped. Results are downloaded at the end. (A dedicated training template with automatic restarts for runs over 24 h is planned.)
+
+Pick any GPU Modal offers (T4, L4, A10, L40S, A100, H100, ...) and how many.
+
+## Install
+
+Python 3.10+ is required. Until the first release is on PyPI, install from a clone:
+
+```powershell
+pipx install .
+modal setup
+gpuflare doctor
+```
+
+`modal setup` logs you in to your own Modal account in the browser (create a free account at [modal.com](https://modal.com) first). gpuflare never reads, copies or stores your token. `gpuflare doctor` checks everything is ready and tells you the next step if not.
+
+**About the free credit:** Modal's free Starter plan includes **$30 of compute per month**. You need to **add a payment method (card) to your Modal workspace** to run GPU jobs; usage beyond the free $30 is billed per second. `gpuflare doctor` reminds you of this. Add a spending limit in your Modal workspace settings before your first big run.
+
+## Use it
+
+```powershell
+gpuflare new            # wizard: what do you want to do, which files, which GPU, how many
+gpuflare run job.toml   # uploads inputs and starts; returns immediately
+gpuflare status         # progress and approximate GPU cost so far
+gpuflare logs           # stream logs
+gpuflare cancel         # stop the run
+gpuflare pull           # download results (renders: asks if you want to join an mp4 locally)
+```
+
+Runs keep going in the cloud if you close your laptop; `status`, `logs`, `cancel` and `pull` work later.
+
+`gpuflare new` saves a small `job.toml`. You can edit it by hand:
+
+```toml
+mode = "blender"          # or "script"
+gpu = "L40S"
+count = 10                # parallel GPUs
+max_cost = 5.0            # USD safety cap, see below
+entry = "scene.blend"     # .blend, or .py / .ipynb in script mode
+frame_start = 1
+frame_end = 1392
+# script mode only:
+# data = "my_dataset/"
+# requirements = "requirements.txt"
+```
+
+### Blender notes
+- The Blender version is read from your `.blend` and the matching Linux build is installed in the cloud image. If your file came from a newer patch release than `X.Y.0`, set `blender_build = "5.2.1"` in `job.toml`.
+- Pack your textures (File > External Data > Pack Resources) before saving, or frames render pink. `gpuflare prompt blender` prints a short checklist.
+- Each chunk of frames pays 1-2 minutes to load the file and compile shaders, so gpuflare keeps chunks at least `min_chunk` (default 20) frames long. A short animation is not worth spreading over many GPUs.
+- Frames land in a numbered PNG sequence. Re-running a job skips frames that already exist, so a retry doesn't redo finished work.
+- Your render engine and settings are used as saved in the file.
+
+### Running a Kaggle notebook or any script
+Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](examples/kaggle_demo).
+
+## Cost and safety
+- Every job has a `max_cost` (default $5). It becomes a time limit enforced by Modal on each container, so a runaway job is stopped even if your PC goes to sleep. It is an approximate cap, not an exact bill: retries can overshoot it.
+- `gpuflare status` shows an approximate GPU-only cost so far. It uses the rates in `src/gpuflare/prices.toml` (copied from [modal.com/pricing](https://modal.com/pricing) on 2026-12-06; Modal can change them). CPU and memory are billed separately by Modal and are not included.
+- There is no cost estimate before running yet.
+- Also set a spending limit in your Modal workspace settings.
+- Modal's free Starter plan allows 10 GPUs at once; more chunks than that simply queue.
+
+## Known limits (v0.1)
+- Script mode runs one GPU container per job.
+- No dashboard or desktop app yet.
+- No direct Kaggle dataset download; upload your data folder.
+- Windows is tested first; macOS and Linux should work but are untested.
+
+## Development
+```powershell
+pip install -e ".[dev]"
+pytest
+```
+Tests need no Modal account and cost nothing.
+
+## License
+MIT

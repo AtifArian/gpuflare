@@ -1,0 +1,14 @@
+*.blend
+*.blend1
+*.egg-info/
+.gf*/
+.gf-test
+.gpuflare/
+.pytest_cache/
+.venv/
+__pycache__/
+dist/
+f_*.png
+test-*.toml
+test-job.toml
+test-script.toml
