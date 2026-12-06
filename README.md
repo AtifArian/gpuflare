@@ -80,7 +80,7 @@ frame_end = 1392
 - Your render engine and settings are used as saved in the file.
 
 ### Running a Kaggle notebook or any script
-Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](examples/kaggle_demo).
+Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/kaggle_demo).
 
 ## Cost and safety
 - Every job has a `max_cost` (default $5). It becomes a time limit enforced by Modal on each container, so a runaway job is stopped even if your PC goes to sleep. It is an approximate cap, not an exact bill: retries can overshoot it.
