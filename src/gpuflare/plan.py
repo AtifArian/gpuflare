@@ -39,6 +39,36 @@ def frame_ranges(job: Job) -> list:
     return [None]
 
 
+def estimate_from_timing(data: dict, spawned: float, gpu: str, target: dict) -> dict:
+    """Turn the container's frame timings (sub-second, recorded inside the container) into an estimate.
+    data = {entry, blender_start, frames: {"696": t, ...}}; spawned = when we launched it (local clock).
+    Frame 1 of the test pays shader compile and cache warm-up, so only the gaps after it give steady speed."""
+    times = sorted(data["frames"].values())
+    if not times:
+        return {"error": "the test render produced no frames"}
+    first_done = times[0] - data["blender_start"]          # file load + shader compile + the first frame
+    cold = max(data["entry"] - spawned, 0.0)                # container/image start, seen from this PC's clock
+    if len(times) >= 2:
+        s_per_frame = (times[-1] - times[0]) / (len(times) - 1)
+        load = max(first_done - s_per_frame, 0.0)
+        est = {"startup_s": cold + load, "s_per_frame": s_per_frame, "accurate": True,
+               "breakdown": {"cold_start_s": cold, "load_and_compile_s": load}}   # startup varies run to run: show both
+    else:                                                   # one frame: cannot separate startup from render
+        est = {"startup_s": cold, "s_per_frame": first_done, "accurate": False,
+               "breakdown": {"cold_start_s": cold, "load_and_compile_s": None}}
+    est.update(gpu=gpu, frame=min(int(k) for k in data["frames"]), frames_timed=len(times))
+    est["projected"] = project(est, target["frames"], target["containers"], target["gpu"])
+    return est
+
+
+def project(estimate: dict, frames: int, containers: int, gpu: str) -> dict:
+    """Project a full Blender run from a test render: per container, startup once plus its share of frames."""
+    per_container = estimate["startup_s"] + -(-frames // containers) * estimate["s_per_frame"]
+    cost = containers * per_container * rate(gpu)
+    return {"seconds_per_container": per_container, "cost_low": cost * 0.8, "cost_high": cost * 1.25,
+            "frames": frames, "containers": containers}
+
+
 def cap_seconds(job: Job, containers: int) -> int:
     """Per-container Modal timeout so total GPU spend stays near max_cost, even if this PC sleeps."""
     return max(60, min(86400, int(job.max_cost / (containers * rate(job.gpu)))))

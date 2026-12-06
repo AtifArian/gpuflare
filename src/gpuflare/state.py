@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 from .errors import GpuflareError
 
 FINAL = ("done", "failed", "cancelled", "capped")
+LOCK = threading.RLock()  # the API's worker threads and request threads share runs.json; hold this for read-modify-write
 
 
 def _file() -> Path:
@@ -33,8 +35,9 @@ def _save(runs: list[dict]) -> None:
 
 def add(app_name: str, call_ids: list[str], volume: str, gpu: str, count: int, **extra) -> dict:
     run = {"id": uuid.uuid4().hex[:8], "state": "running", "app": app_name, "calls": call_ids,
-           "volume": volume, "gpu": gpu, "count": count, "started": time.time(), **extra}
-    _save(_all() + [run])
+           "volume": volume, "gpu": gpu, "count": count, "started": time.time(), "error": None, **extra}
+    with LOCK:
+        _save(_all() + [run])
     return run
 
 
@@ -44,9 +47,9 @@ def list_runs() -> list[dict]:
 
 def get(run_id: str | None = None) -> dict:
     runs = _all()
-    if not runs:
-        raise GpuflareError("no_runs", "No runs yet. Start one with: gpuflare run job.toml")
     if run_id is None:
+        if not runs:
+            raise GpuflareError("no_runs", "No runs yet. Start one with: gpuflare run job.toml")
         return runs[-1]
     for r in runs:
         if r["id"] == run_id:
@@ -55,12 +58,13 @@ def get(run_id: str | None = None) -> dict:
 
 
 def update(run_id: str, **fields) -> dict:
-    runs = _all()
-    for r in runs:
-        if r["id"] == run_id:
-            r.update(fields)
-            _save(runs)
-            return r
+    with LOCK:
+        runs = _all()
+        for r in runs:
+            if r["id"] == run_id:
+                r.update(fields)
+                _save(runs)
+                return r
     raise GpuflareError("unknown_run", f"No run with id {run_id!r}.")
 
 

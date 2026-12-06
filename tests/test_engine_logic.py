@@ -49,6 +49,27 @@ def test_derive_state():
     assert derive_state(1, 0, 0, 1, "cancelled") == "cancelled"
 
 
+def test_estimate_from_timing_separates_startup_and_projects():
+    # container entered 20s after spawn, Blender started 1s later, frames finished 41s, 42.5s, 44s after that
+    data = {"entry": 120.0, "blender_start": 121.0, "frames": {"696": 162.0, "697": 163.5, "698": 165.0}}
+    est = plan.estimate_from_timing(data, spawned=100.0, gpu="L4",
+                                    target={"frames": 1392, "containers": 10, "gpu": "L40S"})
+    assert est["accurate"] and est["frames_timed"] == 3 and est["frame"] == 696
+    assert est["s_per_frame"] == pytest.approx(1.5)                     # (165 - 162) / 2
+    assert est["startup_s"] == pytest.approx(20 + 41 - 1.5)             # cold start + first frame minus one steady frame
+    assert est["breakdown"] == {"cold_start_s": pytest.approx(20), "load_and_compile_s": pytest.approx(39.5)}
+    p = est["projected"]
+    assert p["seconds_per_container"] == pytest.approx(est["startup_s"] + 140 * 1.5)   # ceil(1392/10) = 140 frames each
+    assert p["cost_low"] < 10 * p["seconds_per_container"] * plan.rate("L40S") < p["cost_high"]
+
+
+def test_estimate_from_timing_single_frame_is_flagged():
+    data = {"entry": 110.0, "blender_start": 111.0, "frames": {"5": 150.0}}
+    est = plan.estimate_from_timing(data, 100.0, "T4", {"frames": 10, "containers": 1, "gpu": "T4"})
+    assert est["accurate"] is False
+    assert plan.estimate_from_timing({"entry": 1, "blender_start": 1, "frames": {}}, 0, "T4", {})["error"]
+
+
 def test_preflight_script_syntax_and_missing_files(tmp_path):
     bad = tmp_path / "bad.py"
     bad.write_text("print('a'\n")

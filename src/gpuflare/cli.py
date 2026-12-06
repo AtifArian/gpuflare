@@ -49,6 +49,14 @@ def doctor():
 
 
 @app.command()
+def serve(port: int = typer.Option(0, help="0 = pick a free port"),
+          allow_origin: list[str] = typer.Option(None, "--allow-origin", help="Extra allowed browser origin (repeatable)")):
+    """Run the local API (needs `pip install "gpuflare[ui]"`). Token: environment variable GPUFLARE_TOKEN."""
+    from .server import serve as _serve
+    _serve(port=port, allow_origins=allow_origin or [])
+
+
+@app.command()
 def prompt(mode: str = typer.Argument("script", help="script | blender")):
     """Print the copy-paste AI prompt / checklist for a mode."""
     typer.echo((Path(__file__).parent / "prompts" / f"{mode}.md").read_text(encoding="utf-8"))
@@ -118,12 +126,10 @@ def run(job_file: str = typer.Argument("job.toml"), max_cost: float = typer.Opti
     """Check, upload inputs and start the job (returns immediately)."""
     _need_modal()
     from . import engine
-    from .preflight import preflight
     j = load(job_file)
     if max_cost:
         j.max_cost = max_cost
-    _print_preflight(preflight(j))
-    r = engine.launch(j)
+    r = engine.launch(j, on_warning=lambda w: typer.echo(f"warning: {w}"))
     typer.echo(f"Started run {r['id']}: {len(r['calls'])} container(s) on {j.gpu}. Cap {r['timeout']}s each (max ${j.max_cost}).")
     typer.echo("Check: gpuflare status | gpuflare logs | gpuflare cancel | gpuflare pull")
 
@@ -172,8 +178,16 @@ def pull(dest: str = typer.Argument("gpuflare-out"), run_id: str = RUN):
     _need_modal()
     from . import engine, join
     r = state.get(run_id)
-    engine.pull(r, dest)
-    typer.echo(f"Downloaded to {dest}")
+    last = []
+
+    def show(done, total, bytes_done, bytes_total):
+        if not last or done == total or done % 25 == 0:
+            typer.echo(f"  {done}/{total} files ({bytes_done / 1e6:.0f}/{bytes_total / 1e6:.0f} MB)")
+            last[:] = [done]
+
+    res = engine.pull(r, dest, progress=show)
+    state.update(r["id"], pulled_to=res["dest"])
+    typer.echo(f"Downloaded {res['files']} file(s) to {res['dest']}")
     if r["mode"] == "blender" and typer.confirm("Join frames into an mp4 on this PC (uses your CPU, no cloud cost)?", default=False):
         frames = next(Path(dest).rglob("frame_*.png"), None)
         if frames is None:
