@@ -162,7 +162,8 @@ def cancel(run_id: str = RUN):
     """Stop a run."""
     _need_modal()
     from . import engine
-    engine.cancel(state.get(run_id)); typer.echo("Cancelled.")
+    st = engine.cancel(state.get(run_id))
+    typer.echo("Cancelled." if st == "cancelled" else f"Nothing to cancel: the run already ended ({st}).")
 
 
 @app.command()

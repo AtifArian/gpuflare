@@ -25,6 +25,11 @@ The API adds no new job logic. Anything the UI needs that the engine lacks gets 
 | Cost model | GPU-seconds x rate, GPU only | **Decision:** stay GPU-only. We cannot measure container CPU/memory usage, so guessing would mislead. The API returns `cost_includes: ["gpu"]` and the UI labels it "GPU only" |
 | Logs | `modal app logs` subprocess, output to the terminal | an iterator that yields lines, so CLI prints them and the API streams them |
 | Errors | `SystemExit` / typer exits | engine raises a `GpuflareError(code, message)`; CLI prints it, API returns it as JSON |
+| Failure before containers exist | `launch()` creates the run record only after upload and spawn, so an upload or preflight failure leaves no record to show | create the run record first (`state: uploading`), then upload, then spawn; on any `GpuflareError` set `state: failed` and store `error` (see `Run`) |
+| Pull progress | `modal volume get` subprocess, no progress | in-process download: `listdir(recursive=True)` for names and sizes, then `read_file_into_fileobj` per file, reporting files and bytes done |
+| Test-render measurement | none | `remote.render_chunk` already writes PNGs to the volume; the test render reads their modification times (no log parsing) and returns `startup_s` and `s_per_frame` (section 5) |
+
+Status: the first six rows (ids, lifecycle, frame progress, preflight, logs, errors) were built in commit `aef4f12`. The last three rows are still open and are done as part of the API work.
 
 ## 2. Endpoints (JSON, prefix `/api`)
 
@@ -34,18 +39,23 @@ The API adds no new job logic. Anything the UI needs that the engine lacks gets 
 | `GET /gpus` | GPU names, $/s, `prices_updated` | from `prices.toml`; UI GPU picker |
 | `GET /prompts/{mode}` | the copy-paste AI prompt / checklist | UI "Copy prompt" button |
 | `POST /jobs/preflight` | body: `Job`. Returns `{ok, warnings[], errors[], detected}` | no upload, no spend. Detects: Blender version and header, syntax errors in the script, unpacked/missing textures if a local `blender` exists, more than 10 GPUs (Starter cap), min-chunk effects, the spend cap in seconds. `detected` holds e.g. the Blender version and frame count |
-| `POST /jobs` | body: `Job`. Starts the run, returns `Run` | 202; upload and launch run in a background task |
+| `POST /jobs` | body: `Job`. Starts the run, returns `Run` | 202 with `state: uploading`; upload and launch run in a background worker thread and update the run record |
+| `POST /jobs/test-render` | body: `Job` (Blender only). Starts a test render, returns a `Run` with `kind: "test"` | uses **the GPU the user selected in the `Job`** (`gpu` field), forced to 1 container. Per-frame speed differs a lot between GPUs, so a test on a cheaper GPU would give a wrong estimate for the real one. Renders the middle frame and the next one (section 5), and costs a few cents. Result appears as `run.estimate` and is saved to `.gpuflare/history.json`. Rejected with 400 for script jobs |
 | `GET /runs` | list of `Run` | newest first |
 | `GET /runs/{id}` | `Run` with live `status` | status fields below |
-| `GET /runs/{id}/events` | Server-Sent Events: `status`, `log`, `progress`, `done` | one stream for logs and progress |
-| `POST /runs/{id}/cancel` | stop the run | idempotent |
-| `POST /runs/{id}/pull` | body: `{dest}`. Downloads results | returns 202 and reports progress through the events stream |
+| `GET /runs/{id}/events` | Server-Sent Events: `status`, `log`, `progress`, `done` | the run's own stream (cloud side). It **ends after the `done` event**, which carries the final state and `error`. Opening it on an already finished run sends one `status` plus `done` and closes |
+| `POST /runs/{id}/cancel` | stop the run | idempotent; a run that already ended keeps its real state (as the CLI does) |
+| `POST /runs/{id}/pull` | body: `{dest}`. Starts the download, returns 202 `{pull_id}` | pull is a separate operation with its own stream, so it can start long after the run's `done` event, or after an app restart |
+| `GET /runs/{id}/pull/events` | Server-Sent Events: `pull_progress {files_done, files_total, bytes_done, bytes_total}`, `pull_done {dest}`, `pull_error {code, message}` | ends after `pull_done` or `pull_error`. A new subscriber gets the latest `pull_progress` immediately |
 | `POST /runs/{id}/join` | local ffmpeg join (optional) | only after pull; runs on the user's PC, never the cloud |
 | `GET /runs/{id}/preview?frame=N` | one frame as an image, for the UI | served from the local cache `.gpuflare/cache/<run_id>/`; if missing, fetched once from the volume on demand. Never serves a partial file: a frame counts only if it is a complete PNG (valid `IEND` footer), otherwise 404 "not ready". Cache holds previews only; full downloads still go through `pull` |
 
 `Job` is the existing `job.toml` model, unchanged. The UI form edits it and the API validates it with the same `Job.validate()`.
 
-`Run`: `{id, job, mode, gpu, count, app_id, started, state, max_cost, timeout_s}`
+`Run`: `{id, job, mode, kind, gpu, count, app_id, started, finished, state, max_cost, timeout_s, error, estimate}`
+- `kind`: `"run"` or `"test"` (a test render, section 5).
+- `error`: `null`, or `{code, message}` when `state` is `failed`. Launch failures (preflight, upload, Modal errors) use the `GpuflareError` code and message. A container that fails inside Modal gets `{code: "container_failed", message}` with a hint to open the logs, and `{code: "capped"}` when the spend-cap timeout killed it. The UI shows `error.message` in the run card instead of a bare "failed".
+- `estimate`: only on `kind: "test"` runs once done: `{startup_s, s_per_frame, frame, gpu}`.
 Live `status`: `{state, containers: {total, done, running, failed}, frames: {done, total} | null, elapsed_s, cost_so_far, cost_includes: ["gpu"] | ["gpu","cpu","mem"]}`
 
 ## 3. Files and paths
@@ -59,12 +69,13 @@ Any web page the user visits can try to call `http://127.0.0.1:PORT`. So:
 - Generate a random token at startup. Every request needs `Authorization: Bearer <token>`. `gpuflare ui` opens the browser with the token in the URL fragment (`#token=...`, never sent to the server or logged); Tauri passes it directly.
 - **Auth vs streaming (decided):** the browser's `EventSource` cannot send an `Authorization` header, so the UI reads the events stream with `fetch()` streaming (e.g. `@microsoft/fetch-event-source`), which can. No session cookie: a Tauri page served from `tauri.localhost` calling `127.0.0.1` is cross-site, so `SameSite` cookies would be blocked. For the same reason images are never used as direct `<img src>` URLs; the UI fetches previews with the header and shows them as blobs.
 - **Origins (decided):** the allowed-origin list is server config (`--allow-origin`, repeatable), never hardcoded. Default is the dashboard's own origin. For Tauri v2 the desktop phase will pass the real values (expected: `http://tauri.localhost` on Windows, `tauri://localhost` on macOS/Linux; verify against the Tauri version we use). No wildcard CORS.
+- **Auth as a dependency, not middleware (decided):** token checking is a FastAPI `Depends(require_token)` on the API router. A browser's CORS preflight is an `OPTIONS` request that carries no `Authorization` header; if auth were middleware it would answer 401 and every cross-origin call (the Tauri case) would fail. `CORSMiddleware` is the outermost layer with `allow_headers=["Authorization", "Content-Type"]` and answers preflights itself, and only real requests reach the auth dependency. Unauthenticated routes: none except `OPTIONS`.
 - Never expose the Modal token: the API cannot read or return it. Paths are validated, and `pull` writes only to a folder the user chose.
 
 ## 5. Cost estimate (the feature skipped in v0.1)
 
 Estimate before running = number of GPU containers x predicted seconds x GPU rate. The unknown is how long the work takes. Plan:
-- **Blender:** a "Test render" button renders the **middle frame** of the range (frame 1 is often a light intro frame) on one cheap GPU (a few cents). It measures two things separately: container startup (image start + file load + shader compile, about 1-2 min) and the render time of the frame itself. The estimate for the real run is `startup + frames_per_chunk x s_per_frame` per container (startup is paid once per container, not once per frame). Show it as a range and label it approximate.
+- **Blender:** a "Test render" button (`POST /jobs/test-render`) renders **two consecutive frames from the middle of the range** (frame 1 is often a light intro frame) on **the GPU the user selected**, 1 container, a few cents. Two frames, because the first frame also pays shader compile and cache warm-up, so only the second one shows the steady per-frame time. It reads the modification times of the PNGs on the volume (no log parsing): `s_per_frame = t(frame m+1) - t(frame m)`, and `startup_s` = time from the container's Blender launch to the first frame finishing (file load + shader compile + that first frame) plus the cold container start measured from spawn. The estimate for the real run is `startup_s + frames_per_chunk x s_per_frame` per container (startup is paid once per container, not once per frame). If the range has only one frame, the test renders that one and is flagged "less accurate". Show the result as a range and label it approximate.
 - **Script:** no reliable prediction; show only the cap ("up to $X") and the live meter. After a first run, remember its duration and show it as "last time: N min".
 - Store measurements in `.gpuflare/history.json` so repeated jobs improve.
 
@@ -72,7 +83,20 @@ Estimate before running = number of GPU containers x predicted seconds x GPU rat
 
 - `gpuflare ui` (new CLI command): starts the API on a free port, serves the built React app, opens the browser.
 - Dependencies stay optional: `pip install "gpuflare[ui]"` adds `fastapi` and `uvicorn`, so CLI users stay light.
-- Tauri later runs `gpuflare serve --port 0 --token <random>` as a sidecar process. Shipping it without requiring the user to have Python means freezing the Python side (PyInstaller or similar); decide at the desktop phase. Rust can later take over the shell and any heavy logic, as you suggested, without changing these endpoints.
+- **Sidecar contract (decided):** Tauri runs `gpuflare serve --port 0 --allow-origin <origin> ...` as a child process.
+  - **Token:** passed in the environment variable `GPUFLARE_TOKEN`, never on the command line, because arguments are visible to other processes. `serve` refuses to start without it. (`gpuflare ui`, the browser mode, generates its own token and puts it in the URL fragment.)
+  - **Port:** `serve` binds the socket itself first (port 0 = any free port) and hands that socket to uvicorn, so there is no race between choosing a port and using it.
+  - **Ready line:** as its first output on **stdout** it prints exactly one JSON line and flushes it immediately: `{"event":"ready","port":54321,"version":"0.1.0"}`. Everything else (uvicorn and app logs) goes to **stderr**, so Tauri can read the first stdout line without parsing noise. The token is never printed.
+  - **Lifetime:** `serve` exits when its stdin closes, so it cannot outlive the app if Tauri crashes.
+  - Shipping it without requiring the user to have Python means freezing the Python side (PyInstaller or similar); decide at the desktop phase. Rust can later take over the shell and any heavy logic, as you suggested, without changing these endpoints.
+
+## 6b. Async rules (do not block the event loop)
+
+Modal calls, the local Blender check, `ffmpeg`, file hashing and uploads are all blocking. The API must stay responsive while they run (cancel and events must work during an upload).
+- Endpoints that call blocking engine functions are plain `def` handlers (FastAPI runs them in its threadpool), or wrap the call in `await anyio.to_thread.run_sync(...)`. Never call them directly inside an `async def`.
+- Long operations (`POST /jobs`, `test-render`, `pull`, `join`) are not done inside the request. The request creates the record, hands the work to a bounded worker thread pool, and returns 202. Progress and results are written to the run record and published to subscribers.
+- Event streams: the blocking sources (`engine.log_lines`, volume polling) run in a thread and push into an `asyncio.Queue` via `loop.call_soon_threadsafe`; the SSE generator awaits the queue. Polling uses `await asyncio.sleep` between thread calls, never `time.sleep` in the loop. A disconnected client cancels its generator, which terminates the `modal app logs` subprocess.
+- Each blocking call that can hang (Modal network, local Blender) has a timeout, and failures become a `GpuflareError`.
 
 ## 7. Build order
 
@@ -85,7 +109,7 @@ Estimate before running = number of GPU containers x predicted seconds x GPU rat
 ## 8. Decisions (settled)
 
 1. **Progress by polling the volume** (not log parsing). Volumes are always created with `version=2` (already true in `engine.py`). Frames may still be mid-write, so progress counts only files that exist and the preview endpoint checks for a complete PNG.
-2. **Test render for estimates**: middle frame, startup separated from per-frame time.
+2. **Test render for estimates**: two consecutive middle frames on the user's selected GPU, startup separated from per-frame time.
 3. **Browser dashboard first, Tauri second.**
 4. **Optional extras:** `pip install "gpuflare[ui]"`.
 5. **Training template after the dashboard.** The API is locked around Blender and script modes; script mode plus `/ckpt` covers basic training meanwhile. This avoids multi-run state and cost roll-up work before the UI exists.

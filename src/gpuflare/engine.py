@@ -141,6 +141,8 @@ def status(run: dict) -> dict:
     total = len(run["calls"])
     running = total - done - failed - capped
     st = derive_state(done, failed, capped, running, run.get("state", "running"))
+    if st == "cancelled":
+        failed, running = failed + running, 0   # cancel takes a moment to reach Modal; don't show phantom runners
     if st != run.get("state"):
         state.update(run["id"], state=st, finished=time.time() if st != "running" else None)
     elapsed = time.time() - run["started"]
@@ -151,10 +153,16 @@ def status(run: dict) -> dict:
             "elapsed_s": elapsed, "cost_so_far": cost, "cost_includes": COST_INCLUDES}
 
 
-def cancel(run: dict) -> None:
+def cancel(run: dict) -> str:
+    """Cancel containers that are still running. Returns the run's final state; a run that
+    already finished keeps its real state instead of being relabelled 'cancelled'."""
+    st = status(run)["state"]
+    if st != "running":
+        return st
     for cid in run["calls"]:
         modal.FunctionCall.from_id(cid).cancel()
     state.update(run["id"], state="cancelled")
+    return "cancelled"
 
 
 def log_lines(run: dict) -> Iterator[str]:
