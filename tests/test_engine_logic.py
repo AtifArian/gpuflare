@@ -104,3 +104,80 @@ def test_preflight_tiny_cap_warns(tmp_path):
     f.write_text("print(1)\n")
     pf = preflight.preflight(Job(mode="script", entry=str(f), gpu="H100", max_cost=0.05))
     assert any("Spend cap" in w for w in pf["warnings"])
+
+
+# ---- launch ordering (a fake Modal: nothing is started) ----------------------------------------------------
+class _FakeCall:
+    def __init__(self, i):
+        self.object_id, self.cancelled = f"fc-{i}", False
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def _fake_modal(monkeypatch, on_spawn=lambda: None, on_exit=lambda: None):
+    """Replace the Modal pieces execute() touches. on_exit runs while leaving app.run (where Modal may wait on logs)."""
+    import contextlib
+    from gpuflare import engine
+    calls = []
+
+    class Fn:
+        def spawn(self, *a):
+            on_spawn()
+            calls.append(_FakeCall(len(calls)))
+            return calls[-1]
+
+    class App:
+        app_id, name = "ap-fake", "gpuflare-fake"
+
+        def __init__(self, *a, **k):
+            pass
+
+        def function(self, **kw):
+            return lambda f: Fn()
+
+        @contextlib.contextmanager
+        def run(self, detach=False):
+            yield
+            on_exit()
+
+    monkeypatch.setattr(engine.modal, "App", App)
+    monkeypatch.setattr(engine.modal, "enable_output", contextlib.nullcontext)
+    monkeypatch.setattr(engine.modal.Volume, "from_name", staticmethod(lambda *a, **k: object()))
+    monkeypatch.setattr(engine, "image", lambda job: None)
+    monkeypatch.setattr(engine, "upload", lambda job: "a.py")
+    return engine, calls
+
+
+def _script_job(tmp_path):
+    f = tmp_path / "a.py"
+    f.write_text("print(1)\n")
+    return Job(mode="script", entry=str(f), gpu="T4")
+
+
+def test_run_is_recorded_before_leaving_app_run(tmp_path, monkeypatch):
+    import time
+    seen = {}
+    engine, _ = _fake_modal(monkeypatch, on_exit=lambda: (time.sleep(0.05), seen.update(state.get())))
+    before = time.time()
+    run = engine.launch(_script_job(tmp_path))
+    # while Modal is still inside app.run, the run is already 'running' with its call ids and a real spawn time
+    assert seen["state"] == "running" and seen["calls"] == ["fc-0"]
+    assert before <= seen["spawned"] <= before + 0.04 + 1 and run["state"] == "running"
+
+
+def test_cancel_during_log_wait_reaches_containers(tmp_path, monkeypatch):
+    def stop_it():
+        state.update(state.get()["id"], state="cancelled")
+    engine, calls = _fake_modal(monkeypatch, on_spawn=stop_it)     # cancel lands while spawning
+    run = engine.launch(_script_job(tmp_path))
+    assert run["state"] == "cancelled" and all(c.cancelled for c in calls)
+
+
+def test_error_after_spawn_does_not_mark_a_live_run_failed(tmp_path, monkeypatch):
+    def boom():
+        raise RuntimeError("log stream dropped")
+    engine, _ = _fake_modal(monkeypatch, on_exit=boom)
+    with pytest.raises(GpuflareError):
+        engine.launch(_script_job(tmp_path))
+    assert state.get()["state"] == "running" and state.get()["error"] is None

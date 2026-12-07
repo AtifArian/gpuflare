@@ -154,22 +154,32 @@ def execute(run_id: str, on_warning: Callable[[str], None] | None = None) -> dic
             fn = app.function(gpu=job.gpu, **kw)(remote.run_script)
             args = [(name, entry)]
         with modal.enable_output(), app.run(detach=True):
+            spawned = time.time()
             calls = [fn.spawn(*a) for a in args]
-            app_id = app.app_id
-        with state.LOCK:                      # a cancel may have arrived while we were spawning
-            if state.get(run_id)["state"] == "cancelled":
-                for c in calls:
-                    c.cancel()
-                return state.get(run_id)
-            return state.update(run_id, calls=[c.object_id for c in calls], app_id=app_id, app=app.name,
-                                state="running", spawned=time.time())
+            # Record the run HERE, inside the block: leaving it can wait on log streaming while containers already
+            # work, and until the call ids are saved the run looks like "uploading" and Stop cannot reach them.
+            with state.LOCK:                  # a cancel may have arrived while we were spawning
+                if state.get(run_id)["state"] == "cancelled":
+                    for c in calls:
+                        c.cancel()
+                else:
+                    state.update(run_id, calls=[c.object_id for c in calls], app_id=app.app_id, app=app.name,
+                                 state="running", spawned=spawned)
+        return state.get(run_id)
     except GpuflareError as e:
-        state.update(run_id, state="failed", error={"code": e.code, "message": e.message}, finished=time.time())
+        _fail_launch(run_id, e)
         raise
     except Exception as e:
         err = GpuflareError("launch_failed", f"Could not start the run: {e}")
-        state.update(run_id, state="failed", error={"code": err.code, "message": err.message}, finished=time.time())
+        _fail_launch(run_id, err)
         raise err from e
+
+
+def _fail_launch(run_id: str, e: GpuflareError) -> None:
+    """Mark a launch as failed, but never a run whose containers were already started."""
+    with state.LOCK:
+        if state.get(run_id)["state"] == "uploading":
+            state.update(run_id, state="failed", error={"code": e.code, "message": e.message}, finished=time.time())
 
 
 def launch(job: Job, on_warning: Callable[[str], None] | None = None) -> dict:

@@ -210,7 +210,8 @@ export default function NewJob() {
   };
   const measured = table?.rows.filter(r => r.minutes != null) ?? [];
   const fastest = measured.length ? measured.reduce((a, b) => (b.minutes! < a.minutes! ? b : a)).name : null;
-  const cheapest = measured.length ? measured.reduce((a, b) => (b.cost_low! < a.cost_low! ? b : a)).name : null;
+  const mid = (r: TableRow) => (r.cost_low! + r.cost_high!) / 2;   // midpoint: a wide guess must not win on its low end
+  const cheapest = measured.length ? measured.reduce((a, b) => (mid(b) < mid(a) ? b : a)).name : null;
   const preview = (p: Pri) => {
     const n = table?.rank[p]; const r = table?.rows.find(x => x.name === n);
     if (!r) return "";
