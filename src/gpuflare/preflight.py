@@ -1,20 +1,26 @@
-"""Free pre-run checks: no upload, no Modal calls, no spend."""
+"""Free pre-run checks and scene/script inspection: no upload, no Modal calls, no spend."""
 from __future__ import annotations
 
 import glob
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
-from . import blend, notebook, plan
+from . import blend, notebook, plan, projects
 from .job import Job
 
-_BPY_CHECK = (
-    "import bpy\n"
-    "for i in bpy.data.images:\n"
-    "    if i.source in ('FILE','SEQUENCE','MOVIE') and not i.packed_file and i.filepath:\n"
-    "        print('GF_UNPACKED:' + i.filepath)\n"
+_BPY_INFO = (
+    "import bpy, json\n"
+    "s = bpy.context.scene; r = s.render\n"
+    "info = {'engine': r.engine, 'res_x': r.resolution_x, 'res_y': r.resolution_y, 'res_pct': r.resolution_percentage,\n"
+    "        'frame_start': s.frame_start, 'frame_end': s.frame_end, 'fps': r.fps,\n"
+    "        'unpacked': [i.filepath for i in bpy.data.images\n"
+    "                     if i.source in ('FILE','SEQUENCE','MOVIE') and not i.packed_file and i.filepath]}\n"
+    "print('GF_INFO:' + json.dumps(info))\n"
 )
+_ENGINES = {"BLENDER_EEVEE_NEXT": "Eevee", "BLENDER_EEVEE": "Eevee", "CYCLES": "Cycles", "BLENDER_WORKBENCH": "Workbench"}
+CLOUD_PYTHON = "3.11"
 
 
 def check_script(entry: str | Path) -> str | None:
@@ -32,7 +38,7 @@ def check_script(entry: str | Path) -> str | None:
 
 
 def find_blender() -> str | None:
-    """Local Blender for the texture check: PATH first, then the standard Windows install folders."""
+    """Local Blender for the scene check: PATH first, then the standard install folders."""
     found = shutil.which("blender")
     if found:
         return found
@@ -44,20 +50,73 @@ def find_blender() -> str | None:
     return None
 
 
-def unpacked_textures(blend_file: str | Path) -> list[str] | None:
-    """External image files not packed into the .blend (they would be missing in the cloud).
+def blend_info(blend_file: str | Path) -> dict | None:
+    """Engine, resolution, frame range, fps and unpacked image files, read by a local Blender in the background.
     None means the check could not run (no local Blender, or it failed)."""
     exe = find_blender()
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, "-b", str(blend_file), "--python-expr", _BPY_CHECK],
+        r = subprocess.run([exe, "-b", str(blend_file), "--python-expr", _BPY_INFO],
                            capture_output=True, text=True, errors="replace", timeout=180)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
         return None
-    return [ln.split("GF_UNPACKED:", 1)[1].strip() for ln in r.stdout.splitlines() if ln.startswith("GF_UNPACKED:")]
+    for ln in r.stdout.splitlines():
+        if ln.startswith("GF_INFO:"):
+            try:
+                return json.loads(ln[8:])
+            except ValueError:
+                return None
+    return None
+
+
+def _scene_summary(info: dict) -> dict:
+    return {"engine": _ENGINES.get(info["engine"], info["engine"]),
+            "resolution": [info["res_x"] * info["res_pct"] // 100, info["res_y"] * info["res_pct"] // 100],
+            "frame_start": info["frame_start"], "frame_end": info["frame_end"], "fps": info["fps"],
+            "unpacked": info["unpacked"]}
+
+
+def inspect(mode: str, entry: str) -> dict:
+    """What the New job wizard shows after you pick a file. Never raises: problems go in `errors`."""
+    errors: list[str] = []
+    out: dict = {"mode": mode, "errors": errors, "warnings": []}
+    p = Path(entry) if entry else None
+    if not p or not p.is_file():
+        errors.append(f"File not found: {entry}")
+        out["ok"] = False
+        return out
+    out["name"] = p.name
+    if mode == "blender":
+        try:
+            out["blender_version"] = blend.blend_version(p)
+        except ValueError as e:
+            errors.append(f"{p.name}: {e}")
+        info = blend_info(p)
+        out["scene_checked"] = info is not None
+        if info:
+            out.update(_scene_summary(info))
+        else:
+            out["warnings"].append("Local Blender not found, so resolution, frame range and textures were not checked. "
+                                   "Make sure textures are packed.")
+    else:
+        err = check_script(p)
+        if err:
+            errors.append(err)
+        folder = p.parent
+        req = folder / "requirements.txt"
+        out.update(python=CLOUD_PYTHON, requirements=str(req) if req.is_file() else None, folder=str(folder),
+                   notebook=p.suffix == ".ipynb")
+        s = projects.summarize(folder)
+        out["folder_files"], out["folder_mb"] = s["files"], round(s["bytes"] / 1e6, 1)
+        out["folder_ok"] = s["bytes"] <= projects.MAX_BYTES
+        if s["bytes"] > projects.WARN_BYTES:
+            out["warnings"].append(f"This folder is {out['folder_mb']} MB. Put big data in the Data folder instead: "
+                                   "it is uploaded once and only re-sent when it changes.")
+    out["ok"] = not errors
+    return out
 
 
 def preflight(job: Job) -> dict:
@@ -75,6 +134,17 @@ def preflight(job: Job) -> dict:
         errors.append(f"Data folder not found: {job.data}")
     if job.requirements and not Path(job.requirements).is_file():
         errors.append(f"requirements file not found: {job.requirements}")
+    if job.project:
+        proj = Path(job.project)
+        if not proj.is_dir():
+            errors.append(f"Project folder not found: {job.project}")
+        elif entry and entry.is_file() and proj.resolve() not in entry.resolve().parents:
+            errors.append("The script must be inside the project folder.")
+        elif (s := projects.summarize(proj))["bytes"] > projects.MAX_BYTES:
+            errors.append(f"The project folder is {s['bytes'] / 1e6:.0f} MB (limit {projects.MAX_BYTES // 2**20} MB). "
+                          "Move big data to the Data folder.")
+        elif s["bytes"] > projects.WARN_BYTES:
+            warnings.append(f"The project folder is {s['bytes'] / 1e6:.0f} MB; every run re-uploads it.")
     if errors:
         return {"ok": False, "errors": errors, "warnings": warnings, "detected": detected}
 
@@ -97,13 +167,15 @@ def preflight(job: Job) -> dict:
         if containers < job.count:
             warnings.append(f"Using {containers} container(s), not {job.count}: chunks are kept at least "
                             f"{job.min_chunk} frames because each one pays 1-2 min of startup.")
-        missing = unpacked_textures(entry)
+        info = blend_info(entry)
+        missing = info["unpacked"] if info else None
         if missing is None:
             warnings.append("Texture check skipped (local Blender not found). Make sure textures are packed.")
         elif missing:
             shown = ", ".join(missing[:3]) + (" ..." if len(missing) > 3 else "")
             warnings.append(f"{len(missing)} image file(s) are not packed and will render pink in the cloud: {shown}")
         detected["textures_checked"] = missing is not None
+        detected["unpacked"] = missing or []
     else:
         err = check_script(entry)
         if err:

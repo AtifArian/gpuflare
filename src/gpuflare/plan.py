@@ -14,6 +14,8 @@ except ModuleNotFoundError:  # py3.10
 _PRICES = tomllib.loads((Path(__file__).parent / "prices.toml").read_text())
 PRICES = _PRICES["gpu"]
 PRICES_UPDATED = _PRICES.get("updated", "unknown")
+VRAM_GB = _PRICES.get("vram_gb", {})
+REL_SPEED = _PRICES.get("rel_speed", {})
 RETRIES = 1
 COST_INCLUDES = ["gpu"]  # CPU/memory are billed by Modal on top; we can't measure container usage
 

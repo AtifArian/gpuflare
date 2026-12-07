@@ -12,3 +12,5 @@ f_*.png
 test-*.toml
 test-job.toml
 test-script.toml
+gpuflare_*_page.html
+gpuflare_*_choices.html

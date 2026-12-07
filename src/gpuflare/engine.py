@@ -15,7 +15,7 @@ from typing import Callable
 import modal
 import modal.exception as mexc
 
-from . import media, notebook, plan, preflight, remote, state
+from . import history, media, notebook, plan, preflight, projects, remote, state
 from .errors import GpuflareError
 from .job import Job
 from .plan import COST_INCLUDES, PRICES, RETRIES, job_name, rate  # noqa: F401  (re-exported)
@@ -45,7 +45,8 @@ def upload(job: Job) -> str:
     """Put inputs on the volume; data/ is re-sent only when its hash changed."""
     name = job_name(job)
     vol = modal.Volume.from_name(VOLUME, create_if_missing=True, version=2)
-    entry = Path(job.entry)
+    original = Path(job.entry)
+    entry = original
     tmp = Path(tempfile.mkdtemp())
     if entry.suffix == ".ipynb":
         code, skipped = notebook.ipynb_to_py(entry)
@@ -53,6 +54,11 @@ def upload(job: Job) -> str:
             print(f"note: commented out {skipped} notebook magic/shell lines", file=sys.stderr)
         entry = tmp / (entry.stem + ".py")
         entry.write_text(code, encoding="utf-8")
+    project = Path(job.project) if job.project else None
+    if project:                                   # script path inside the uploaded folder, e.g. "sub/train.py"
+        entry_rel = original.resolve().relative_to(project.resolve()).with_name(entry.name).as_posix()
+    else:
+        entry_rel = entry.name
     data_hash = ""
     if job.data:
         h = hashlib.sha256()
@@ -67,15 +73,22 @@ def upload(job: Job) -> str:
     except Exception:
         pass
     with vol.batch_upload(force=True) as b:
-        b.put_file(str(entry), f"{name}/in/{entry.name}")
-        if job.requirements:
+        sent = set()
+        if project:                               # the script's folder, minus .gitignore and junk
+            for rel in projects.iter_files(project):
+                if (project / rel).resolve() == original.resolve():
+                    continue                      # the entry itself is sent below (converted if it was a notebook)
+                b.put_file(str(project / rel), f"{name}/in/{rel.as_posix()}")
+                sent.add(rel.as_posix())
+        b.put_file(str(entry), f"{name}/in/{entry_rel}")
+        if job.requirements and "requirements.txt" not in sent:
             b.put_file(job.requirements, f"{name}/in/requirements.txt")
         if job.data and old.decode() != data_hash:
             print("uploading data folder...", file=sys.stderr)
             b.put_directory(job.data, f"{name}/data")
             (tmp / "h").write_text(data_hash)
             b.put_file(str(tmp / "h"), f"{name}/.data_hash")
-    return entry.name
+    return entry_rel
 
 
 def begin(job: Job, kind: str = "run", **extra) -> dict:
@@ -106,7 +119,7 @@ def begin_test(job: Job) -> dict:
     test = replace(job, count=1, min_chunk=1, frame_start=first, frame_end=first + n - 1,
                    max_cost=min(job.max_cost, TEST_MAX_COST))
     target = {"frames": frames, "containers": len(plan.frame_ranges(job)), "gpu": job.gpu}
-    return begin(test, kind="test", target=target)
+    return begin(test, kind="test", target=target, origin=asdict(job))   # origin: the full job, so Repeat can re-test it
 
 
 def execute(run_id: str, on_warning: Callable[[str], None] | None = None) -> dict:
@@ -175,18 +188,44 @@ def derive_state(done: int, failed: int, capped: int, running: int, current: str
     return "failed" if failed else "done"
 
 
-def frame_progress(run: dict) -> dict | None:
-    """Frames present on the volume (Blender runs). Counts file names only, never reads partial files."""
+def _frame_names(run: dict) -> set[str] | None:
+    """File names of the frames present on the volume (Blender runs); None if they can't be listed."""
+    if run.get("mode") != "blender" or run.get("kind") == "test" or "end" not in run or "start" not in run:
+        return None
+    try:
+        vol = modal.Volume.from_name(run["volume"], version=2)
+        return {Path(e.path).name for e in vol.listdir(f"{run['job']}/frames")}
+    except Exception:
+        return None
+
+
+def frame_progress(run: dict, names: set[str] | None = None) -> dict | None:
+    """Frames present on the volume. Counts file names only, never reads partial files."""
     if run.get("mode") != "blender" or run.get("kind") == "test" or "end" not in run or "start" not in run:
         return None
     total = run["end"] - run["start"] + 1
-    try:
-        vol = modal.Volume.from_name(run["volume"], version=2)
-        names = {Path(e.path).name for e in vol.listdir(f"{run['job']}/frames")}
-    except Exception:
+    names = names if names is not None else _frame_names(run)
+    if names is None:
         return {"done": None, "total": total}
-    done = sum(1 for n in range(run["start"], run["end"] + 1) if f"frame_{n:04d}.png" in names)
-    return {"done": done, "total": total}
+    return {"done": sum(1 for n in range(run["start"], run["end"] + 1) if f"frame_{n:04d}.png" in names), "total": total}
+
+
+def build_chunks(run: dict, names: set[str] | None, call_states: list[str]) -> list[dict] | None:
+    """Per-container progress: which frames each GPU owns, how many are saved, and what it is doing."""
+    if run.get("mode") != "blender" or run.get("kind") == "test" or not run.get("spec"):
+        return None
+    ranges = plan.frame_ranges(Job(**run["spec"]))
+    out = []
+    for i, (a, b) in enumerate(ranges):
+        total = b - a + 1
+        done = None if names is None else sum(1 for n in range(a, b + 1) if f"frame_{n:04d}.png" in names)
+        cs = call_states[i] if i < len(call_states) else "running"
+        if cs == "running":
+            cs = "starting" if not done else "rendering"       # no frame yet = still cold-starting
+        elif cs == "cancelled":
+            cs = "stopped"
+        out.append({"index": i, "start": a, "end": b, "total": total, "done": done, "state": cs})
+    return out
 
 
 def measure_test(run: dict) -> dict:
@@ -204,44 +243,83 @@ def status(run: dict) -> dict:
     if run["state"] in ("uploading", "failed") or not run.get("calls"):
         end = run.get("finished") or now
         return {"state": run["state"], "containers": {"total": 0, "done": 0, "running": 0, "failed": 0},
-                "frames": None, "elapsed_s": end - run["started"], "cost_so_far": 0.0, "cost_includes": COST_INCLUDES}
-    done = failed = capped = 0
+                "frames": None, "chunks": None, "elapsed_s": end - run["started"], "cost_so_far": 0.0,
+                "cost_final": run.get("cost", 0.0), "cost_includes": COST_INCLUDES}
+    cstates = []
     for cid in run["calls"]:
         try:
             modal.FunctionCall.from_id(cid).get(timeout=0)
-            done += 1
+            cstates.append("done")
         except mexc.FunctionTimeoutError:       # order matters: both of these subclass TimeoutError
-            capped += 1
+            cstates.append("capped")
         except mexc.OutputExpiredError:
-            done += 1                           # old result expired after finishing
+            cstates.append("done")              # old result expired after finishing
         except TimeoutError:
-            pass                                # not ready yet = still running
+            cstates.append("running")           # not ready yet = still running
         except Exception:
-            failed += 1
-    total = len(run["calls"])
-    running = total - done - failed - capped
+            cstates.append("failed")
+    done, failed, capped = cstates.count("done"), cstates.count("failed"), cstates.count("capped")
+    total = len(cstates)
+    running = cstates.count("running")
     st = derive_state(done, failed, capped, running, run.get("state", "running"))
-    if st == "cancelled":
-        failed, running = failed + running, 0   # cancel takes a moment to reach Modal; don't show phantom runners
+    if st == "cancelled":                       # cancel takes a moment to reach Modal; don't show phantom runners
+        cstates = ["cancelled" if c == "running" else c for c in cstates]
+        failed, running = failed + running, 0
     if st != run.get("state") or (st != "running" and not run.get("finished")):
         fields = {"state": st}
         if st != "running":
             fields["finished"] = run.get("finished") or now
+            if "cost" not in run:               # GPU time x rate; approximate (containers end at different moments)
+                dur = max(fields["finished"] - run.get("spawned", fields["finished"]), 0)
+                fields["cost"] = round(total * dur * rate(run["gpu"]), 4)
         if st == "failed" and not run.get("error"):
             fields["error"] = {"code": "container_failed", "message": "A container failed. Open the logs to see why."}
         if st == "capped":
             fields["error"] = {"code": "capped", "message": f"Stopped at the spend cap (max ${run.get('max_cost')})."}
         run = state.update(run["id"], **fields)
+        _remember(run)
     if st == "done" and run.get("kind") == "test" and "estimate" not in run:
         try:
             run = state.update(run["id"], estimate=measure_test(run))
+            _remember(run)
         except Exception as e:
             run = state.update(run["id"], estimate={"error": f"could not measure: {e}"})
     end = run.get("finished") or now
     cost = min(end - run["started"], run.get("timeout", end - run["started"])) * running * rate(run["gpu"])
+    names = _frame_names(run)
     return {"state": st, "containers": {"total": total, "done": done, "running": running, "failed": failed + capped},
-            "frames": frame_progress(run), "elapsed_s": end - run["started"], "cost_so_far": cost,
+            "frames": frame_progress(run, names), "chunks": build_chunks(run, names, cstates),
+            "elapsed_s": end - run["started"], "cost_so_far": cost, "cost_final": run.get("cost"),
             "cost_includes": COST_INCLUDES}
+
+
+def _remember(run: dict) -> None:
+    """Keep measured speeds so later estimates for the same scene/script use real numbers. Never raises."""
+    try:
+        spec = run.get("spec") or {}
+        if not spec.get("entry"):
+            return
+        key = history.scene_key(run.get("origin", spec)["entry"])
+        if run.get("kind") == "test" and run.get("estimate") and not run["estimate"].get("error") and run["estimate"].get("accurate"):
+            e = run["estimate"]
+            history.record(key, "frame", run["gpu"], s_per_frame=e["s_per_frame"], startup_s=e["startup_s"])
+        elif run.get("kind") == "run" and spec.get("mode") == "script" and run.get("state") == "done" and run.get("spawned"):
+            history.record(key, "script", run["gpu"], duration_s=run["finished"] - run["spawned"])
+    except Exception:
+        pass
+
+
+def run_files(run: dict, limit: int = 500) -> dict:
+    """Files a run produced on the volume (script results, or the rendered frames)."""
+    sub = _pull_sub(run)
+    vol = modal.Volume.from_name(run["volume"], version=2)
+    try:
+        entries = [e for e in vol.listdir(sub, recursive=True) if e.type == _FILE]
+    except Exception:
+        entries = []
+    entries.sort(key=lambda e: e.path)
+    return {"count": len(entries), "bytes": sum(e.size for e in entries), "truncated": len(entries) > limit,
+            "files": [{"path": Path(e.path).relative_to(sub).as_posix(), "size": e.size} for e in entries[:limit]]}
 
 
 def cancel(run: dict) -> str:

@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Callable
@@ -21,19 +22,50 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, doctor as _doctor, media, plan, state
+from . import __version__, account, chunks, doctor as _doctor, estimate as _estimate, media, plan, settings, state, storage
 from .errors import GpuflareError
-from .job import Job
-from .preflight import preflight as _preflight
+from .job import Job, from_toml, to_toml
+from .preflight import inspect as _inspect, preflight as _preflight
 
 _STATUS = {"unknown_run": 404, "no_runs": 404, "no_logs": 409, "nothing_to_pull": 409, "invalid_job": 422,
-           "preflight": 422, "not_pulled": 409, "frame_not_ready": 404, "bad_mode": 404}
+           "preflight": 422, "not_pulled": 409, "frame_not_ready": 404, "bad_mode": 404, "invalid_setting": 422,
+           "run_active": 409, "no_spec": 409, "volume_unavailable": 502, "delete_failed": 502, "bad_toml": 422}
 PUBLIC_RUN_FIELDS = ("id", "job", "mode", "kind", "gpu", "count", "app_id", "started", "finished", "state",
-                     "max_cost", "timeout", "error", "estimate", "warnings", "pulled_to", "join")
+                     "max_cost", "timeout", "error", "estimate", "warnings", "pulled_to", "join", "spec", "origin",
+                     "cost", "spawned", "target", "start", "end", "fps")
 
 
 class PullRequest(BaseModel):
     dest: str
+
+
+class InspectRequest(BaseModel):
+    mode: str
+    entry: str
+
+
+class EstimateRequest(BaseModel):
+    mode: str
+    entry: str
+    frame_start: int = 1
+    frame_end: int = 1
+    count: int = 1
+    min_chunk: int = 20
+
+
+class TomlText(BaseModel):
+    toml: str
+
+
+def _open_folder(path: str) -> None:
+    """Show a folder in the system file manager (this API only ever listens on this computer)."""
+    import os, subprocess, sys
+    if sys.platform == "win32":
+        os.startfile(path)                        # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
 
 
 def run_view(run: dict) -> dict:
@@ -91,14 +123,62 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
     # ---- setup ---------------------------------------------------------------------------------------------
     @api.get("/doctor")
     def doctor():
-        return {"checks": [{"ok": ok, "message": m} for ok, m in _doctor.check()],
-                "note": "Modal's free Starter plan includes $30 of compute per month. Add a payment method in your "
-                        "Modal workspace billing settings to run GPU jobs, and set a spending limit there too."}
+        return _doctor.report(settings.load()["output_folder"])
 
     @api.get("/gpus")
     def gpus():
         return {"prices_updated": plan.PRICES_UPDATED, "cost_includes": plan.COST_INCLUDES,
-                "gpus": [{"name": n, "usd_per_second": r} for n, r in plan.PRICES.items()]}
+                "gpus": [{"name": n, "usd_per_second": r, "usd_per_hour": r * 3600, "vram_gb": plan.VRAM_GB.get(n),
+                          "rel_speed": plan.REL_SPEED.get(n)} for n, r in plan.PRICES.items()]}
+
+    @api.get("/settings")
+    def settings_get():
+        return settings.load()
+
+    @api.put("/settings")
+    def settings_put(patch: dict):
+        return settings.update(patch)
+
+    @api.post("/settings/reset")
+    def settings_reset():
+        return settings.reset()
+
+    @api.get("/account")
+    def account_get():
+        return account.info()
+
+    @api.post("/account/login")
+    def account_login():
+        return account.start_login()
+
+    @api.get("/stats")
+    def stats():
+        now = time.time()
+        lt = time.localtime(now)
+        month_start = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+        spend, live = 0.0, 0
+        for r in state.list_runs():
+            if r["state"] in ("running", "uploading"):
+                live += 1
+                if r.get("spawned"):            # still running: GPU time so far, capped at the run's timeout
+                    spend += r.get("count", 1) * min(now - r["spawned"], r.get("timeout", 0)) * plan.rate(r["gpu"])
+            elif r["started"] >= month_start:
+                spend += r.get("cost") or 0.0
+        return {"live": live, "month_spend": spend, "month": time.strftime("%B %Y", lt), "cost_includes": plan.COST_INCLUDES}
+
+    @api.get("/storage")
+    def storage_get():
+        return {"cache": storage.cache_info(), "volume": storage.volume_report()}
+
+    @api.delete("/storage/volume/{job}")
+    def storage_delete(job: str):
+        storage.delete_job(job)
+        return {"deleted": job}
+
+    @api.post("/storage/cache/clear")
+    def storage_clear():
+        storage.cache_clear()
+        return storage.cache_info()
 
     @api.get("/prompts/{mode}")
     def prompts(mode: str):
@@ -108,6 +188,33 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         return {"mode": mode, "text": f.read_text(encoding="utf-8")}
 
     # ---- jobs ----------------------------------------------------------------------------------------------
+    @api.post("/inspect")
+    def inspect_file(body: InspectRequest):
+        return _inspect(body.mode, body.entry)
+
+    @api.post("/jobs/estimate")
+    def jobs_estimate(body: EstimateRequest):
+        if body.mode == "blender":
+            frames = max(body.frame_end - body.frame_start + 1, 1)
+            containers = len(chunks.split_frames(body.frame_start, body.frame_end, body.count, body.min_chunk))
+            return _estimate.blender_table(body.entry, frames, containers) | {"frames": frames, "containers": containers}
+        return _estimate.script_table(body.entry)
+
+    @api.post("/jobs/toml")
+    def jobs_to_toml(job: Job):
+        try:
+            job.validate()
+        except ValueError as e:
+            raise GpuflareError("invalid_job", str(e)) from e
+        return {"toml": to_toml(job)}
+
+    @api.post("/jobs/parse")
+    def jobs_from_toml(body: TomlText):
+        try:
+            return asdict(from_toml(body.toml))
+        except (ValueError, TypeError) as e:
+            raise GpuflareError("bad_toml", f"Not a valid job file: {e}") from e
+
     @api.post("/jobs/preflight")
     def jobs_preflight(job: Job):
         return _preflight(job)
@@ -127,7 +234,33 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
     # ---- runs ----------------------------------------------------------------------------------------------
     @api.get("/runs")
     def runs_list():
-        return [run_view(r) for r in state.list_runs()]
+        days = settings.load()["history_days"]       # older runs are hidden from the list, never deleted
+        cutoff = 0 if days == "all" else time.time() - int(days) * 86400
+        return [run_view(r) for r in state.list_runs() if r["started"] >= cutoff]
+
+    @api.post("/runs/{run_id}/repeat", status_code=202)
+    def run_repeat(run_id: str):
+        run = state.get(run_id)
+        if run.get("kind") == "test" and run.get("origin"):
+            new = engine.begin_test(Job(**run["origin"]))
+        elif run.get("spec"):
+            new = engine.begin(Job(**run["spec"]))
+        else:
+            raise GpuflareError("no_spec", "This run was made by an older version and can't be repeated.")
+        pool.submit(_guard, engine.execute, new["id"])
+        return run_view(new)
+
+    @api.get("/runs/{run_id}/files")
+    def run_files(run_id: str):
+        return engine.run_files(state.get(run_id))
+
+    @api.post("/runs/{run_id}/open-folder")
+    def run_open_folder(run_id: str):
+        folder = state.get(run_id).get("pulled_to")
+        if not folder or not Path(folder).is_dir():
+            raise GpuflareError("not_pulled", "Download the results first, then open the folder.")
+        _open_folder(folder)
+        return {"opened": folder}
 
     @api.get("/runs/{run_id}")
     def run_get(run_id: str):

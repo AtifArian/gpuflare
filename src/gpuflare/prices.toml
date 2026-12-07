@@ -14,3 +14,34 @@ H100 = 0.001192
 H200 = 0.001386
 B200 = 0.002081
 B300 = 0.002497
+
+# Public memory sizes (GB).
+[vram_gb]
+T4 = 16
+L4 = 24
+A10 = 24
+L40S = 48
+"A100-40GB" = 40
+"A100-80GB" = 80
+A100 = 40
+"RTX PRO 6000" = 96
+H100 = 80
+H200 = 141
+B200 = 192
+B300 = 288
+
+# ROUGH relative render speed vs a T4 (T4 = 1.0). Used ONLY to rank GPUs and to scale a measurement from one GPU
+# to another until you have measured the GPU itself; measured numbers always replace these. Not benchmarks.
+[rel_speed]
+T4 = 1.0
+L4 = 1.8
+A10 = 2.2
+L40S = 3.6
+"A100-40GB" = 3.2
+"A100-80GB" = 3.3
+A100 = 3.2
+"RTX PRO 6000" = 4.2
+H100 = 4.6
+H200 = 4.8
+B200 = 6.0
+B300 = 6.3

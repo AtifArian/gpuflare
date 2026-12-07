@@ -1,4 +1,4 @@
-"""job.toml: the single contract shared by the CLI now and the UI later."""
+"""job.toml: the single contract shared by the CLI and the UI."""
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict, fields
@@ -21,6 +21,7 @@ class Job:
     entry: str = ""               # .blend file or .py/.ipynb script
     data: str = ""                # optional local data folder (script mode)
     requirements: str = ""        # optional requirements.txt
+    project: str = ""             # script mode: folder uploaded next to the script so it can import its own files
     frame_start: int = 1          # blender only
     frame_end: int = 1
     min_chunk: int = 20           # each chunk pays 1-2 min startup
@@ -39,10 +40,12 @@ class Job:
             raise ValueError("entry is required")
         if self.mode == "blender" and self.frame_end < self.frame_start:
             raise ValueError("frame_end < frame_start")
+        if self.project and self.mode != "script":
+            raise ValueError("project is only for script jobs")
 
 
-def load(path: str | Path) -> Job:
-    raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+def from_toml(text: str) -> Job:
+    raw = tomllib.loads(text)
     known = {f.name for f in fields(Job)}
     extra = set(raw) - known
     if extra:
@@ -52,11 +55,19 @@ def load(path: str | Path) -> Job:
     return job
 
 
-def dump(job: Job, path: str | Path) -> None:
+def to_toml(job: Job) -> str:
     def val(v):
         if isinstance(v, bool):
             return "true" if v else "false"
         if isinstance(v, str):
             return '"' + v.replace("\\", "/").replace('"', '\\"') + '"'  # as_posix paths
         return repr(v)
-    Path(path).write_text("".join(f"{k} = {val(v)}\n" for k, v in asdict(job).items()), encoding="utf-8")
+    return "".join(f"{k} = {val(v)}\n" for k, v in asdict(job).items())
+
+
+def load(path: str | Path) -> Job:
+    return from_toml(Path(path).read_text(encoding="utf-8"))
+
+
+def dump(job: Job, path: str | Path) -> None:
+    Path(path).write_text(to_toml(job), encoding="utf-8")

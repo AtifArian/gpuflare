@@ -88,14 +88,14 @@ def test_preflight_script_syntax_and_missing_files(tmp_path):
 def test_preflight_blender_warnings(tmp_path, monkeypatch):
     f = tmp_path / "s.blend"
     f.write_bytes(b"BLENDER17-01v0502" + b"\0" * 60)
-    monkeypatch.setattr(preflight, "unpacked_textures", lambda p: ["//tex/wood.png"])
+    monkeypatch.setattr(preflight, "blend_info", lambda p: {"unpacked": ["//tex/wood.png"]})
     job = Job(mode="blender", entry=str(f), count=10, frame_start=1, frame_end=30, min_chunk=20, max_cost=5.0)
     pf = preflight.preflight(job)
     assert pf["ok"] and pf["detected"]["blender_version"] == "5.2"
     assert pf["detected"]["containers"] == 1
     text = " ".join(pf["warnings"])
     assert "Using 1 container" in text and "not packed" in text
-    monkeypatch.setattr(preflight, "unpacked_textures", lambda p: None)
+    monkeypatch.setattr(preflight, "blend_info", lambda p: None)
     assert "Texture check skipped" in " ".join(preflight.preflight(job)["warnings"])
 
 
