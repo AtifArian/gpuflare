@@ -14,3 +14,5 @@ test-job.toml
 test-script.toml
 gpuflare_*_page.html
 gpuflare_*_choices.html
+ui/node_modules/
+ui/dist/

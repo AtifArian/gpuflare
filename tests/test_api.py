@@ -247,7 +247,11 @@ def test_ui_page_served_without_auth_and_without_secrets(tmp_path, monkeypatch):
         assert "default-src 'self'" in r.headers["content-security-policy"]
         assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
         assert r.headers["cache-control"] == "no-store"
-        assert "innerHTML" not in r.text                             # untrusted text (logs, paths) must use textContent
+        assert "<script>" not in r.text and "src=\"/assets/" in r.text        # no inline script: the CSP forbids it
+        assert "script-src 'self'" in r.headers["content-security-policy"] and "unsafe-inline" not in r.headers["content-security-policy"].split("style-src")[0]
+        js = next(l for l in r.text.split('"') if l.startswith("/assets/") and l.endswith(".js"))
+        a = c.get(js)                                                # the hashed bundle is public too (it holds no secret)
+        assert a.status_code == 200 and TOKEN not in a.text
         assert c.get("/api/runs").status_code == 401                 # the page is public, the API is not
 
 

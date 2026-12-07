@@ -267,3 +267,21 @@ def test_storage_refuses_unsafe_names_and_active_runs():
     with pytest.raises(GpuflareError) as e:
         storage.delete_job("busy")
     assert e.value.code == "run_active"
+
+
+def test_fs_browse_lists_folders_first_and_filters(client, tmp_path):
+    (tmp_path / "scenes").mkdir()
+    for n in ["b.blend", "a.py", "notes.txt", ".hidden"]:
+        (tmp_path / n).write_text("x")
+    r = client.get("/api/fs", headers=AUTH, params={"path": str(tmp_path)}).json()
+    assert r["entries"][0] == {"name": "scenes", "dir": True, "size": None}
+    assert [e["name"] for e in r["entries"]] == ["scenes", "a.py", "b.blend", "notes.txt", ".hidden"]   # dotfiles last
+    only = client.get("/api/fs", headers=AUTH, params={"path": str(tmp_path), "exts": ".blend"}).json()
+    assert [e["name"] for e in only["entries"]] == ["scenes", "b.blend"]
+    dirs = client.get("/api/fs", headers=AUTH, params={"path": str(tmp_path), "dirs_only": "true"}).json()
+    assert [e["name"] for e in dirs["entries"]] == ["scenes"]
+    # a file path shows its folder; the parent link lets the UI go up
+    f = client.get("/api/fs", headers=AUTH, params={"path": str(tmp_path / "a.py")}).json()
+    assert f["path"] == str(tmp_path.resolve()) and f["parent"]
+    assert client.get("/api/fs", headers=AUTH).json()["path"]                                           # home by default
+    assert client.get("/api/fs", headers=AUTH, params={"path": str(tmp_path / "nope" / "x")}).status_code in (200, 404)

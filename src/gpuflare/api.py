@@ -22,14 +22,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__, account, chunks, doctor as _doctor, estimate as _estimate, media, plan, settings, state, storage
+from . import __version__, account, chunks, doctor as _doctor, estimate as _estimate, fsbrowse, media, plan, settings, state, storage
 from .errors import GpuflareError
 from .job import Job, from_toml, to_toml
 from .preflight import inspect as _inspect, preflight as _preflight
 
 _STATUS = {"unknown_run": 404, "no_runs": 404, "no_logs": 409, "nothing_to_pull": 409, "invalid_job": 422,
            "preflight": 422, "not_pulled": 409, "frame_not_ready": 404, "bad_mode": 404, "invalid_setting": 422,
-           "run_active": 409, "no_spec": 409, "volume_unavailable": 502, "delete_failed": 502, "bad_toml": 422}
+           "run_active": 409, "fs_unreadable": 404, "no_spec": 409, "volume_unavailable": 502, "delete_failed": 502, "bad_toml": 422}
 PUBLIC_RUN_FIELDS = ("id", "job", "mode", "kind", "gpu", "count", "app_id", "started", "finished", "state",
                      "max_cost", "timeout", "error", "estimate", "warnings", "pulled_to", "join", "spec", "origin",
                      "cost", "spawned", "target", "start", "end", "fps")
@@ -57,6 +57,10 @@ class TomlText(BaseModel):
     toml: str
 
 
+class JoinRequest(BaseModel):
+    fps: int | None = None
+
+
 def _open_folder(path: str) -> None:
     """Show a folder in the system file manager (this API only ever listens on this computer)."""
     import os, subprocess, sys
@@ -75,9 +79,10 @@ def run_view(run: dict) -> dict:
 
 
 WEB = Path(__file__).parent / "web"
-# The throwaway page uses inline script/style; the real Vite build will use hashed files and a stricter policy.
-UI_CSP = ("default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob:; "
-          "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# The Vite build is all external, hashed files: no inline script at all. Style attributes (React inline styles) need
+# 'unsafe-inline' for styles only. Fonts and icons are bundled, so nothing is loaded from another site.
+UI_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
+          "img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Callable[[], None] | None = None,
@@ -130,6 +135,17 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         return {"prices_updated": plan.PRICES_UPDATED, "cost_includes": plan.COST_INCLUDES,
                 "gpus": [{"name": n, "usd_per_second": r, "usd_per_hour": r * 3600, "vram_gb": plan.VRAM_GB.get(n),
                           "rel_speed": plan.REL_SPEED.get(n)} for n, r in plan.PRICES.items()]}
+
+    @api.get("/about")
+    def about():
+        import platform
+        return {"version": __version__, "python": platform.python_version(), "platform": platform.system(),
+                "home": str(state._file().parent.resolve())}
+
+    @api.get("/fs")
+    def fs_list(path: str = "", exts: str = "", dirs_only: bool = False):
+        wanted = [e.strip().lower() for e in exts.split(",") if e.strip()]
+        return fsbrowse.list_dir(path, wanted or None, dirs_only)
 
     @api.get("/settings")
     def settings_get():
@@ -391,17 +407,20 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @api.post("/runs/{run_id}/join", status_code=202)
-    def join_start(run_id: str):
+    def join_start(run_id: str, body: JoinRequest | None = None):
         from . import join as _join
         run = state.get(run_id)
         if not run.get("pulled_to"):
             raise GpuflareError("not_pulled", "Download the results first (pull), then join.")
         if run["mode"] != "blender":
             raise GpuflareError("invalid_job", "Only rendered frames can be joined into a video.")
+        fps = body.fps if body and body.fps else run["fps"]
+        if not 1 <= fps <= 240:
+            raise GpuflareError("invalid_job", "fps must be between 1 and 240.")
 
         def work():
             try:
-                out = _join.join_local(run["pulled_to"], run["start"], run["fps"],
+                out = _join.join_local(run["pulled_to"], run["start"], fps,
                                        Path(run["pulled_to"]).parent / f"{run['job']}.mp4")
                 state.update(run_id, join={"state": "done", "output": str(out), "error": None})
             except Exception as e:
@@ -427,7 +446,9 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
 
     app.include_router(api)
     if ui:
+        from fastapi.staticfiles import StaticFiles
         page = (WEB / "index.html").read_text(encoding="utf-8")     # static, holds no secret: the token arrives in the URL fragment
+        app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")   # hashed JS/CSS/fonts, public like the page
 
         @app.get("/", include_in_schema=False)
         def index():

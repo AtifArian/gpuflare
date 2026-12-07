@@ -18,6 +18,7 @@ DEFAULTS: dict = {
     "always_test": False,         # run a test render before every full render
     "priority": "balanced",       # cost | balanced | fast
     "output_folder": "",          # where results are downloaded; "" = ask / ./gpuflare-out
+    "auto_download": True,        # with an output folder set: download results when a run finishes
     "open_on_finish": True,
     "notify": {"done": True, "fail": True, "cap80": True, "sound": False},
     "history_days": "90",         # "30" | "90" | "all": older runs are hidden from the list, never deleted
