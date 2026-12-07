@@ -1,11 +1,12 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAlertTriangle, IconArrowLeft, IconArrowNarrowRight, IconArrowRight, IconBolt, IconBox, IconBrandPython, IconCheck, IconCircleCheck, IconCoin,
-  IconDownload, IconInfoCircle, IconLock, IconNotebook, IconPlayerPlay, IconScale, IconUpload,
+  IconAlertTriangle, IconArrowLeft, IconArrowNarrowRight, IconArrowRight, IconBolt, IconBox, IconBrandPython, IconCheck, IconCoin,
+  IconInfoCircle, IconNotebook, IconScale, IconUpload,
 } from "@tabler/icons-react";
 import { api, ApiError } from "../api";
 import { FileBrowser, PathField, Pill } from "../components";
 import { useApp } from "../store";
+import { Advanced, Callout, GpuSplit, GpuTable, Review, TestCard, Tile } from "./wizard";
 import { emptyJob, EstimateTable, Inspect, Job, JobType, Preflight, Run, TableRow } from "../types";
 import { basename, dirname, dur, isLive, money, splitFrames, when } from "../util";
 
@@ -126,6 +127,8 @@ export default function NewJob() {
       setTest(r); setTesting(true); refreshRuns();
     } catch (e: any) { toast(e.message, true); }
   };
+  const stopTest = async () => { if (test) try { await api(`/runs/${test.id}/cancel`, { method: "POST" }); } catch (e: any) { toast(e.message, true); } };
+  useEffect(() => { setTest(t => (t && t.spec?.entry !== job.entry.trim() ? null : t)); setTesting(false); }, [job.entry]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!testing || !test) return;
     const t = setInterval(async () => {
@@ -141,7 +144,7 @@ export default function NewJob() {
   const goStep = (n: number) => { setStep(n); setMaxs(m => Math.max(m, n)); };
   const steps = type ? TYPES[type].steps : TYPES.blender.steps;
   const needTest = isBl && !!settings?.always_test && test?.state !== "done";
-  const blocked = !pf ? "Checking…" : !pf.ok ? pf.errors[0] : needTest ? "Run a test render first (Settings > Jobs and spending)" : !sel ? "Pick a GPU" : "";
+  const blocked = !pf ? "Checking…" : !pf.ok ? pf.errors[0] : needTest ? "Run a test on the Compute step first (you turned this on in Settings)" : !sel ? "Pick a GPU" : "";
   const needHold = (estHi ?? job.max_cost) > (settings?.hold_over ?? 1);
 
   const launch = async () => {
@@ -195,7 +198,7 @@ export default function NewJob() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.key === "Enter" && !e.ctrlKey && !el.closest("input, textarea, button, select") && !browse) next();
+      if (e.key === "Enter" && !e.ctrlKey && !e.defaultPrevented && !el.closest("input, textarea, button, select") && !browse) next();
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -203,15 +206,6 @@ export default function NewJob() {
 
   /* ---------- pieces ---------- */
   const rec = runs.filter(r => r.kind === "run" && r.state === "done" && r.spec).slice(0, 2);
-  const cell = (r: TableRow) => {
-    const known = r.minutes != null;
-    return { per: r.s_per_frame != null ? `${r.s_per_frame.toFixed(r.s_per_frame < 10 ? 2 : 1)}s` : "–", fin: known ? `${r.minutes!.toFixed(1)} min` : "–",
-      cost: known ? `$${r.cost_low!.toFixed(2)}–${r.cost_high!.toFixed(2)}` : "–" };
-  };
-  const measured = table?.rows.filter(r => r.minutes != null) ?? [];
-  const fastest = measured.length ? measured.reduce((a, b) => (b.minutes! < a.minutes! ? b : a)).name : null;
-  const mid = (r: TableRow) => (r.cost_low! + r.cost_high!) / 2;   // midpoint: a wide guess must not win on its low end
-  const cheapest = measured.length ? measured.reduce((a, b) => (mid(b) < mid(a) ? b : a)).name : null;
   const preview = (p: Pri) => {
     const n = table?.rank[p]; const r = table?.rows.find(x => x.name === n);
     if (!r) return "";
@@ -286,11 +280,10 @@ export default function NewJob() {
                     {info.scene_checked && (info.unpacked?.length ? <Pill kind="warn"><IconAlertTriangle size={13} />{info.unpacked.length} unpacked file{info.unpacked.length === 1 ? "" : "s"}</Pill> : <Pill kind="ok"><IconCheck size={13} />All textures packed</Pill>)}
                     {!info.scene_checked && <Pill kind="warn"><IconInfoCircle size={13} />Scene not checked</Pill>}
                   </div>
-                  <div style={{ marginTop: 24 }}>
-                    <Check ok>{<><span className="m">.blend</span> header valid <span className="muted">(Blender {info.blender_version})</span></>}</Check>
-                    {info.scene_checked && <Check ok={!info.unpacked?.length} warn={!!info.unpacked?.length}>{info.unpacked?.length ? `${info.unpacked.length} image file(s) are not packed and will render pink: ${info.unpacked.slice(0, 3).map(basename).join(", ")}${info.unpacked.length > 3 ? "…" : ""}. In Blender: File, External Data, Pack Resources, then save.` : "Textures packed, no missing paths"}</Check>}
-                    {info.frame_start != null && <Check ok>Frame range {info.frame_start}–{info.frame_end} at {info.fps} fps</Check>}
-                    {info.warnings.map(w => <Check key={w} info>{w}</Check>)}
+                  <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+                    {!!info.unpacked?.length && <Callout kind="warn" title={`${info.unpacked.length} image file${info.unpacked.length === 1 ? " is" : "s are"} not inside the .blend`}>They would render pink: {info.unpacked.slice(0, 3).map(basename).join(", ")}{info.unpacked.length > 3 ? "…" : ""}. In Blender: File, External Data, Pack Resources, then save.</Callout>}
+                    {info.warnings.map(w => <Callout key={w}>{w}</Callout>)}
+                    {!info.unpacked?.length && !info.warnings.length && <Callout kind="ok" title="This scene is ready for the cloud">gpuflare opened it with the Blender on your computer and found nothing to fix.</Callout>}
                   </div>
                 </>
               )}
@@ -306,7 +299,7 @@ export default function NewJob() {
                     <span><span style={{ fontWeight: 500 }}>Upload this script's folder with it</span>
                       <span className="sub" style={{ display: "block" }}>Needed when it imports other files. Skips .git, caches and anything in .gitignore. Big data belongs in the Data folder on the next step.</span></span>
                   </label>
-                  <div style={{ marginTop: 14 }}>{info.warnings.map(w => <Check key={w} info>{w}</Check>)}</div>
+                  <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 8 }}>{info.warnings.map(w => <Callout key={w}>{w}</Callout>)}</div>
                 </>
               )}
             </>
@@ -317,27 +310,33 @@ export default function NewJob() {
 
     if (step === 2) {
       if (isBl) {
-        const per = ranges.length ? Math.ceil(frames / ranges.length) : 0;
-        const mid = job.frame_start + Math.floor((frames - 1) / 2);
+        const seconds = frames / (job.fps || 24);
+        const whole = info?.frame_start != null && job.frame_start === info.frame_start && job.frame_end === info.frame_end;
         return (
           <>
             <div className="q">Which frames?</div>
-            <div className="sub" style={{ margin: "4px 0 20px", fontSize: 13 }}>Frames are split evenly across GPUs, one chunk each.{info?.frame_start != null && <> This scene is set to {info.frame_start}–{info.frame_end}.</>}</div>
-            <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}><span className="sub">Start frame</span>
-                <div className="field m" style={{ width: 120 }}><input type="number" value={job.frame_start} onChange={e => set({ frame_start: Math.floor(+e.target.value) })} /></div></label>
-              <IconArrowNarrowRight size={16} color="var(--tx3)" style={{ marginBottom: 10 }} />
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}><span className="sub">End frame</span>
-                <div className="field m" style={{ width: 120 }}><input type="number" value={job.frame_end} onChange={e => set({ frame_end: Math.floor(+e.target.value) })} /></div></label>
-              <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                <div style={{ fontSize: 20, fontWeight: 600 }}>{frames.toLocaleString()} <span style={{ fontSize: 12, fontWeight: 400, color: "var(--tx3)" }}>frames</span></div>
-                <div className="sub"><span className="m">~{per}</span> per GPU at {ranges.length} GPU{ranges.length === 1 ? "" : "s"}</div>
+            <div className="sub" style={{ margin: "4px 0 20px", fontSize: 13 }}>Choose what to render. Next you pick the GPUs that share the work.</div>
+            {info?.frame_start != null && (
+              <div className="row3" style={{ marginBottom: 20 }}>
+                <button type="button" className={"opt" + (whole ? " on" : "")} onClick={() => set({ frame_start: info.frame_start!, frame_end: info.frame_end! })}>
+                  <div style={{ fontWeight: 600 }}>Whole animation</div><div className="sub">Frames {info.frame_start}–{info.frame_end}, as saved in the file</div></button>
+                <button type="button" className={"opt" + (!whole && job.frame_end - job.frame_start === 29 ? " on" : "")} onClick={() => set({ frame_start: info.frame_start!, frame_end: Math.min(info.frame_start! + 29, info.frame_end!) })}>
+                  <div style={{ fontWeight: 600 }}>Short preview</div><div className="sub">The first 30 frames, to check the look cheaply</div></button>
+                <button type="button" className={"opt" + (job.frame_start === job.frame_end ? " on" : "")} onClick={() => set({ frame_end: job.frame_start })}>
+                  <div style={{ fontWeight: 600 }}>Single frame</div><div className="sub">One still image</div></button>
               </div>
+            )}
+            <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}><span className="sub">First frame</span>
+                <div className="field m" style={{ width: 130 }}><input type="number" value={job.frame_start} onChange={e => set({ frame_start: Math.floor(+e.target.value) })} /></div></label>
+              <IconArrowNarrowRight size={16} color="var(--tx3)" style={{ marginBottom: 10 }} />
+              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}><span className="sub">Last frame</span>
+                <div className="field m" style={{ width: 130 }}><input type="number" value={job.frame_end} onChange={e => set({ frame_end: Math.floor(+e.target.value) })} /></div></label>
             </div>
-            <div style={{ display: "flex", gap: 4, marginTop: 20, flexWrap: "wrap" }}>
-              {ranges.map(([a, b], i) => <div key={i} className={"lane m" + (mid >= a && mid <= b ? " hit" : "")} style={{ minWidth: 70 }}>{a}–{b}</div>)}
+            <div className="block">
+              <div style={{ fontSize: 26, fontWeight: 600, letterSpacing: "-.02em" }}>{frames.toLocaleString()} frame{frames === 1 ? "" : "s"}</div>
+              <div className="sub">{frames === 1 ? "A single image." : `${dur(seconds)} of video at ${job.fps} fps. You get one PNG image per frame.`}</div>
             </div>
-            <div className="sub" style={{ marginTop: 8 }}>Frames around <span className="m" style={{ color: "var(--fl)" }}>#{mid}</span> are used for the test render.{ranges.length < job.count && ` Using ${ranges.length} GPU${ranges.length === 1 ? "" : "s"}: each chunk is at least ${job.min_chunk} frames, because every chunk pays 1–2 minutes of startup.`}</div>
           </>
         );
       }
@@ -358,83 +357,70 @@ export default function NewJob() {
     }
 
     if (step === 3) {
-      const rows = table?.rows ?? [];
-      const hasTimes = measured.length > 0;
       return (
         <>
           <div className="q">Which GPU?</div>
-          <div className="sub" style={{ margin: "4px 0 14px", fontSize: 13 }}>
-            {auto && pri ? <>Preselected for <span style={{ color: "var(--tx)" }}>{PRI[pri].n.toLowerCase()}</span>. Pick another row to change it. </> : ""}
-            {hasTimes ? <>Times assume {gpuCount} GPU{gpuCount === 1 ? "" : "s"} in parallel. “est.” rows are scaled from {table?.baseline?.gpu} with a rough speed table, so treat them as a guess.</>
-              : isBl ? <>No measurement for this scene yet, so times and costs are not shown. Run a test render in Review to measure the real speed (a few cents).</> : <>Script run times vary, so none are shown until you have run this script once. The spend cap is your limit.</>}
+          <div className="sub" style={{ margin: "4px 0 16px", fontSize: 13 }}>
+            {auto && pri ? <>We picked <b style={{ color: "var(--tx)" }}>{sel}</b> for {PRI[pri].n.toLowerCase()}. Click any other row to change it.</> : <>Click a row to choose.</>}
           </div>
-          <div className="grow head"><span /><span>GPU</span><span>VRAM</span><span>Per hour</span><span>{isBl ? "Per frame" : "Speed"}</span><span>Finishes in</span><span style={{ textAlign: "right" }}>Est. cost</span></div>
-          {rows.map(r => { const c = cell(r); const tooSmall = false; return (
-            <div key={r.name} className={"grow" + (sel === r.name ? " on" : "") + (tooSmall ? " dis" : "")} onClick={() => { setSel(r.name); setAuto(false); }}>
-              <span className="rad" /><span style={{ fontWeight: sel === r.name ? 600 : 500 }}>{r.name}</span>
-              <span className="sub">{r.vram_gb ? `${r.vram_gb} GB` : "–"}</span><span className="m">${r.usd_per_hour.toFixed(2)}</span>
-              <span className="m">{isBl ? c.per : `${r.rel_speed.toFixed(1)}×`}<span className="tag">{isBl ? (r.source === "measured" ? "measured" : r.source === "scaled" ? "est." : "") : "relative"}</span></span>
-              <span className="m" style={r.name === fastest ? { color: "var(--ok)" } : undefined}>{c.fin}{r.name === fastest && <span className="tag" style={{ color: "var(--ok)" }}>fastest</span>}</span>
-              <span className="m" style={{ textAlign: "right", color: r.name === cheapest ? "var(--ok)" : undefined }}>{r.name === cheapest && <span className="tag" style={{ color: "var(--ok)", margin: "0 6px 0 0" }}>cheapest</span>}{c.cost}</span>
-            </div>); })}
-          {isBl ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 16, marginTop: 18 }}>
-              <span className="sub" style={{ whiteSpace: "nowrap" }}>GPU count</span>
-              <input type="range" min={1} max={limit} step={1} value={Math.min(job.count, limit)} style={{ ["--p" as any]: `${limit > 1 ? (Math.min(job.count, limit) - 1) / (limit - 1) * 100 : 100}%` }} aria-label="GPU count" onChange={e => set({ count: +e.target.value })} />
-              <span className="m" style={{ fontSize: 15, minWidth: 36, textAlign: "right" }}>{Math.min(job.count, limit)}×</span>
+          {isBl && <TestCard gpu={sel} usdPerHour={row?.usd_per_hour} test={test} testing={testing} baseline={table?.baseline?.gpu ?? null} disabled={testing} onRun={startTest} onStop={stopTest} />}
+          {!isBl && <Callout>{table?.baseline ? `Times are based on your earlier run on ${table.baseline.gpu}.` : "Script run times vary, so none are shown until you have run this script once. The spend cap is your limit."}</Callout>}
+          <GpuTable table={table} selected={sel} onSelect={n => { setSel(n); setAuto(false); }} perFrame={isBl} />
+
+          {isBl && (
+            <div className="block">
+              <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <span className="h" style={{ whiteSpace: "nowrap" }}>How many GPUs?</span>
+                <input type="range" min={1} max={limit} step={1} value={Math.min(job.count, limit)} style={{ ["--p" as any]: `${limit > 1 ? (Math.min(job.count, limit) - 1) / (limit - 1) * 100 : 100}%` }} aria-label="How many GPUs" onChange={e => set({ count: +e.target.value })} />
+                <span className="m" style={{ fontSize: 17, minWidth: 40, textAlign: "right" }}>{Math.min(job.count, limit)}×</span>
+              </div>
+              <GpuSplit ranges={ranges} wanted={job.count} minChunk={job.min_chunk} />
             </div>
-          ) : <div className="sub" style={{ marginTop: 14 }}>Script jobs use one GPU.</div>}
-          <div style={{ display: "flex", alignItems: "center", gap: 16, marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--ln)" }}>
-            <div><div className="h">Spend cap</div><div className="sub">Enforced by a server-side timeout, GPU time only</div></div>
+          )}
+
+          <div className="block" style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <div><div className="h">Spend cap</div><div className="sub">The most this job may cost. The GPUs are stopped when it is reached (GPU time only).</div></div>
             <div className="field m" style={{ width: 110, marginLeft: "auto", fontSize: 14 }}><span className="muted">$</span>
-              <input type="number" min={0.05} step={0.5} value={job.max_cost} onChange={e => +e.target.value > 0 && set({ max_cost: +e.target.value })} /></div>
+              <input type="number" aria-label="Spend cap in dollars" min={0.05} step={0.5} value={job.max_cost} onChange={e => +e.target.value > 0 && set({ max_cost: +e.target.value })} /></div>
           </div>
-          <details style={{ marginTop: 16 }}>
-            <summary className="sub" style={{ cursor: "pointer" }}>Advanced options</summary>
-            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 10 }}>
-              {isBl && <>
-                <label className="sub">Cycles device<div className="field sm m" style={{ width: 130, marginTop: 4 }}><select value={job.device} onChange={e => set({ device: e.target.value })} style={{ background: "none", border: 0, width: "100%" }}>{["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"].map(d => <option key={d}>{d}</option>)}</select></div></label>
-                <label className="sub">Smallest chunk (frames)<div className="field sm m" style={{ width: 130, marginTop: 4 }}><input type="number" min={1} value={job.min_chunk} onChange={e => +e.target.value >= 1 && set({ min_chunk: Math.floor(+e.target.value) })} /></div></label>
-                <label className="sub">Video fps (local join)<div className="field sm m" style={{ width: 130, marginTop: 4 }}><input type="number" min={1} value={job.fps} onChange={e => +e.target.value >= 1 && set({ fps: Math.floor(+e.target.value) })} /></div></label>
-                <label className="sub">Blender build (e.g. 5.2.1)<div className="field sm m" style={{ width: 130, marginTop: 4 }}><input value={job.blender_build} placeholder={`${info?.blender_version ?? "5.2"}.0`} onChange={e => set({ blender_build: e.target.value.trim() })} /></div></label>
-              </>}
-              {!isBl && <span className="sub">No extra options for script jobs.</span>}
-            </div>
-          </details>
+          {isBl && <Advanced job={job} set={set} version={info?.blender_version} />}
         </>
       );
     }
 
     // review
-    const e = test?.estimate;
+    const passed = [
+      ...(pf?.ok ? [isBl ? "Scene checked" : "Script checked"] : []),
+      ...(gpuCount <= limit ? [`Within your ${limit}-GPU limit`] : []),
+      ...(estHi != null && estHi <= job.max_cost ? ["Estimate fits the spend cap"] : []),
+    ];
+    const warnings: ReactNode[] = [
+      ...(pf?.warnings ?? []),
+      ...(gpuCount > limit ? [`${gpuCount} GPUs is above your ${limit}-GPU limit: the extra ones wait in a queue.`] : []),
+      ...(estHi != null && estHi > job.max_cost ? [`The high estimate (${money(estHi)}) is above your ${money(job.max_cost)} cap, so the job would stop early. Raise the cap.`] : []),
+      ...(isBl && row?.minutes == null ? [<span key="notest">Time and cost are unknown because this scene has not been tested. <button type="button" className="linkbtn" onClick={() => goStep(3)}>Run a test on the Compute step</button></span>] : []),
+    ];
+    const measuredRow = row?.minutes != null;
+    const tiles: Tile[] = [
+      { label: isBl ? "Scene" : type === "kaggle" ? "Notebook" : "Script", value: basename(job.entry), detail: isBl && info?.resolution ? `${info.resolution[0]} × ${info.resolution[1]}, ${info.engine}` : undefined, step: 1 },
+      isBl ? { label: "Frames", value: frames.toLocaleString(), detail: `${job.frame_start}–${job.frame_end}`, step: 2 }
+        : { label: "Data", value: job.data ? basename(job.data) : "Script only", detail: job.requirements ? basename(job.requirements) : "No requirements file", step: 2 },
+      { label: "GPUs", value: `${gpuCount} × ${sel ?? "–"}`, detail: row ? `$${row.usd_per_hour.toFixed(2)}/h each` : undefined, step: 3 },
+      { label: "Estimated time", value: measuredRow ? `about ${Math.max(1, Math.round(row!.minutes!))} min` : "Not known yet", detail: measuredRow ? (row!.source === "measured" ? "From a test on this GPU" : "Rough, scaled from another GPU") : undefined },
+      { label: "Estimated cost", value: measuredRow ? `$${row!.cost_low!.toFixed(2)}–${row!.cost_high!.toFixed(2)}` : `Up to ${money(job.max_cost)}`, detail: measuredRow ? "GPU time only" : "Your spend cap" },
+      { label: "Spend cap", value: money(job.max_cost), detail: "GPUs stop here", step: 3 },
+    ];
+    const flow = isBl
+      ? [{ title: "Upload", text: "Your .blend goes to your Modal account." },
+         { title: "Render", text: gpuCount === 1 ? "One GPU renders the frames." : `${ranges.length} GPUs render at the same time.` },
+         { title: "Download", text: settings?.output_folder && settings.auto_download ? "Frames download to your output folder." : "Get the frames from the Runs page." }]
+      : [{ title: "Upload", text: job.data ? "Your script and data go to Modal." : "Your script goes to Modal." },
+         { title: "Run", text: `It runs on one ${sel ?? "GPU"}.` },
+         { title: "Download", text: "Files saved to /results come back to you." }];
     return (
       <>
-        <div className="q">Review{isBl ? " and test" : ""}</div>
-        <div className="sub" style={{ margin: "4px 0 18px", fontSize: 13 }}>{isBl ? "A short test measures real speed on your GPU before you pay for the full run." : "Everything below is checked on this computer, for free."}</div>
-        {!pf && <Check info>Checking…</Check>}
-        {pf?.errors.map(x => <Check key={x} bad>{x}</Check>)}
-        {pf?.ok && <Check ok>{isBl ? "Scene checks passed" : "Script and requirements found"}</Check>}
-        {pf?.warnings.map(x => <Check key={x} warn>{x}</Check>)}
-        {pf && gpuCount <= limit && <Check ok>Within the {limit}-GPU plan limit</Check>}
-        {pf && gpuCount > limit && <Check warn>{gpuCount} GPUs is above your {limit}-GPU limit: the extra ones queue</Check>}
-        {estHi != null ? (estHi <= job.max_cost ? <Check ok>High estimate fits the <span className="m">{money(job.max_cost)}</span> cap</Check> : <Check warn>High estimate (<span className="m">{money(estHi)}</span>) is above the <span className="m">{money(job.max_cost)}</span> cap: the run would stop early. Raise the cap.</Check>)
-          : <Check info>{isBl ? "No measured estimate yet" : "Script run times vary: the cap is your limit"}</Check>}
-        {isBl && <Check info>Cold start is typically 1–2 minutes per container</Check>}
-        {isBl && (
-          <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 22, flexWrap: "wrap" }}>
-            <button className="btn lg" onClick={startTest} disabled={testing || !!(pf && !pf.ok)}><IconPlayerPlay size={15} />{testing ? "Testing…" : test?.state === "done" ? "Run test again" : <>Test render frames around <span className="m">#{job.frame_start + Math.floor((frames - 1) / 2)}</span></>}</button>
-            <span className="sub">
-              {testing && test ? <>Running on {test.gpu}… {test.state === "uploading" ? "uploading" : "rendering"}</> :
-                test?.state === "done" && e && !e.error ? <span className="ok">Measured on {e.gpu}: {dur(e.startup_s)} startup, {e.s_per_frame.toFixed(2)}s per frame</span> :
-                test && !isLive(test.state) && test.state !== "done" ? <span className="bad">Test {test.state}{test.error ? `: ${test.error.message}` : ""}</span> :
-                <><span className="m">~{money(0.04, 2)}</span>, optional, 3 frames on {sel ?? "your GPU"}</>}
-            </span>
-          </div>
-        )}
-        <div style={{ display: "flex", gap: 8, marginTop: 22, paddingTop: 16, borderTop: "1px solid var(--ln)" }}>
-          <button className="btn" onClick={saveToml}><IconDownload size={15} />Save as job.toml</button>
-          <button className="btn" onClick={() => fileIn.current?.click()}><IconUpload size={15} />Load a job.toml…</button>
-        </div>
+        <div className="q" style={{ marginBottom: 16 }}>Review and launch</div>
+        <Review checking={!pf} errors={pf?.errors ?? []} warnings={warnings} passed={passed} tiles={tiles} flow={flow} onEdit={goStep} onSave={saveToml} onLoad={() => fileIn.current?.click()} />
       </>
     );
   };
@@ -453,7 +439,7 @@ export default function NewJob() {
     <>
       <div className="top"><span className="title">New job</span>{type && <span className="t2">/ {TYPES[type].n}</span>}</div>
       <input ref={fileIn} type="file" accept=".toml,text/plain" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) loadToml(f); e.target.value = ""; }} />
-      <div className="page pad" style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 380px", gap: 20, alignContent: "start" }}>
+      <div className="page pad" style={{ display: "grid", gridTemplateColumns: step < 4 ? "minmax(0,1fr) 340px" : "minmax(0,960px)", justifyContent: "center", gap: 20, alignContent: "start", paddingBottom: 0 }}>
         <section style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 14 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, height: 30 }}>
             {steps.map((l, i) => {
@@ -467,23 +453,34 @@ export default function NewJob() {
                 </span>);
             })}
           </div>
-          <div className="card" style={{ padding: "28px 32px", display: "flex", flexDirection: "column", minHeight: 460 }}>
+          <div className="card" style={{ padding: "28px 32px 0", display: "flex", flexDirection: "column", minHeight: 460 }}>
             <div style={{ flex: 1, minHeight: 0 }}>{body()}</div>
-            {type && (
-              <div style={{ display: "flex", alignItems: "center", gap: 8, borderTop: "1px solid var(--ln)", paddingTop: 16, marginTop: 16 }}>
+            {type ? (
+              <div className="foot">
                 {step > 0 && <button className="btn lg" onClick={() => goStep(step - 1)}><IconArrowLeft size={15} />Back</button>}
                 {nextName ? (
                   <>
                     {why && <span className="sub" style={{ marginLeft: "auto" }}>{why}</span>}
                     <button className="btn ink lg" style={{ marginLeft: why ? 8 : "auto" }} disabled={!!why} onClick={next}>Continue to {nextName.toLowerCase()}<IconArrowRight size={15} /></button>
                   </>
-                ) : <span className="sub" style={{ marginLeft: "auto" }}>Launch from the panel on the right</span>}
+                ) : (
+                  <>
+                    <span className={"sub" + (blocked && pf ? " bad" : "")} style={{ marginLeft: "auto", textAlign: "right", maxWidth: 360 }}>
+                      {blocked ? blocked : needHold ? "Hold the button for one second to confirm." : "One click starts the job."}</span>
+                    <button className="cta" disabled={!!blocked || launching} onPointerDown={startHold} onPointerUp={endHold} onPointerLeave={endHold} onPointerCancel={endHold}
+                      onKeyDown={e => { if ((e.key === " " || e.key === "Enter") && !e.ctrlKey && !e.repeat) { e.preventDefault(); startHold(); } }} onKeyUp={endHold}>
+                      <span className="fill" style={{ width: holding ? "100%" : 0, transition: holding ? "width 1s linear" : "width .25s ease-out" }} />
+                      <span className="lbl"><span className="dot" />{launching ? "Starting…" : `${needHold ? "Hold to launch" : "Launch"} ${gpuCount}× ${sel ?? ""}${isBl ? " render" : " job"}`}</span>
+                    </button>
+                  </>
+                )}
               </div>
-            )}
+            ) : <div style={{ height: 28 }} />}
           </div>
         </section>
 
-        <aside style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+        {step < 4 && (
+        <aside style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, position: "sticky", top: 0, alignSelf: "start" }}>
           <div className="card" style={{ paddingBottom: 6 }}>
             <div className="h" style={{ marginBottom: 10 }}>This job</div>
             {sumRows.map(([l, v, s]) => {
@@ -505,35 +502,16 @@ export default function NewJob() {
                   <div className="m muted" style={{ fontSize: 11, marginTop: 6 }}>high estimate uses {Math.round(row.cost_high! / job.max_cost * 100)}% of {money(job.max_cost)} cap</div>
                 </>
               ) : (
-                <div className="sub" style={{ marginTop: 8 }}>{isBl ? <>No estimate yet. Run a test render (Review step) to measure real speed. Until then the cap of <span className="m">{money(job.max_cost)}</span> is the most this job can cost.</>
-                  : <>Script run times vary. The most this job can cost is the cap of <span className="m">{money(job.max_cost)}</span>. After one run, later estimates use that duration.</>}
-                  {sel && <div className="m t2" style={{ marginTop: 8 }}>{sel}: ${row?.usd_per_hour.toFixed(2)}/h per GPU</div>}</div>
+                <div className="sub" style={{ marginTop: 8 }}>Not known yet. This job can cost at most <span className="m">{money(job.max_cost)}</span>, your spend cap.
+                  {isBl ? (step === 3 ? " Run the test to see the real figure." : " You can test it on the Compute step.") : " After one run, later estimates use that duration."}</div>
               )}
           </div>
-          <div style={{ marginTop: "auto" }}>
-            {step < 4 || !type ? <div className="locked"><IconLock size={15} />Launch opens at review</div> : (
-              <>
-                <button className="cta" disabled={!!blocked || launching} onPointerDown={startHold} onPointerUp={endHold} onPointerLeave={endHold} onPointerCancel={endHold}>
-                  <span className="fill" style={{ width: holding ? "100%" : 0, transition: holding ? "width 1s linear" : "width .25s ease-out" }} />
-                  <span className="lbl"><span className="dot" />{launching ? "Starting…" : `${needHold ? "Hold to launch" : "Launch"} ${gpuCount}× ${sel}${isBl ? " render" : " job"}`}
-                    <span className="m" style={{ fontSize: 11, padding: "2px 6px", borderRadius: 5, background: "rgba(255,255,255,.12)" }}>{needHold ? "hold Ctrl ↵" : "Ctrl ↵"}</span></span>
-                </button>
-                <div style={{ fontSize: 11.5, color: blocked ? "var(--er)" : "var(--tx3)", textAlign: "center", marginTop: 9 }}>
-                  {blocked ? blocked : `${needHold ? "Hold for one second to confirm. " : ""}All containers stop at ${money(job.max_cost)}.`}</div>
-              </>
-            )}
-          </div>
         </aside>
+        )}
       </div>
       {browse === "entry" && <FileBrowser title={isBl ? "Choose a .blend file" : "Choose a script or notebook"} mode="file" exts={type ? EXTS[type] : []} start={job.entry ? dirname(job.entry) : ""} onPick={p => { set({ entry: p }); setBrowse(null); }} onClose={() => setBrowse(null)} />}
       {browse === "data" && <FileBrowser title="Choose the data folder" mode="dir" start={job.data || (job.entry ? dirname(job.entry) : "")} onPick={p => { set({ data: p }); setBrowse(null); }} onClose={() => setBrowse(null)} />}
       {browse === "req" && <FileBrowser title="Choose requirements.txt" mode="file" exts={[".txt"]} start={job.requirements ? dirname(job.requirements) : job.entry ? dirname(job.entry) : ""} onPick={p => { set({ requirements: p }); setBrowse(null); }} onClose={() => setBrowse(null)} />}
     </>
   );
-}
-
-function Check({ children, ok, warn, bad, info }: { children: ReactNode; ok?: boolean; warn?: boolean; bad?: boolean; info?: boolean }) {
-  const Ic = ok ? IconCircleCheck : info ? IconInfoCircle : IconAlertTriangle;
-  const color = ok ? "var(--ok)" : bad ? "var(--er)" : warn ? "var(--wn)" : "var(--tx3)";
-  return <div className="chk" style={info ? { color: "var(--tx2)" } : undefined}><Ic size={16} color={color} style={{ flex: "none" }} /><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{children}</span></div>;
 }
