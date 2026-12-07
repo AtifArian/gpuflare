@@ -61,6 +61,10 @@ class JoinRequest(BaseModel):
     fps: int | None = None
 
 
+class SwitchRequest(BaseModel):
+    name: str
+
+
 def _open_folder(path: str) -> None:
     """Show a folder in the system file manager (this API only ever listens on this computer)."""
     import os, subprocess, sys
@@ -99,6 +103,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
             on_startup()
         yield
         pool.shutdown(wait=False, cancel_futures=True)
+        account.stop_login_process()
 
     app = FastAPI(title="gpuflare", version=__version__, lifespan=lifespan)
     # Outermost: CORS answers OPTIONS preflights itself (no Authorization header on a preflight).
@@ -115,6 +120,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
             raise HTTPException(401, "Missing or wrong token")
         if origin is not None and origin not in allow_origins:
             raise HTTPException(403, "Origin not allowed")
+        _doctor.sync_login()        # the dashboard runs for hours; follow sign-ins and switches made meanwhile
 
     api = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
@@ -166,6 +172,14 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
     @api.post("/account/login")
     def account_login():
         return account.start_login()
+
+    @api.post("/account/login/cancel")
+    def account_login_cancel():
+        return account.cancel_login()
+
+    @api.post("/account/switch")
+    def account_switch(body: SwitchRequest):
+        return account.switch(body.name)
 
     @api.get("/stats")
     def stats():

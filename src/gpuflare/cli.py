@@ -60,8 +60,7 @@ def serve(port: int = typer.Option(0, help="0 = pick a free port"),
 def ui(port: int = typer.Option(0, help="0 = pick a free port"),
        no_browser: bool = typer.Option(False, "--no-browser", help="Print the URL instead of opening the browser")):
     """Open the local dashboard in your browser (needs `pip install "gpuflare[ui]"`)."""
-    _need_modal()
-    from .server import serve as _serve
+    from .server import serve as _serve            # no sign-in check here: the dashboard is where you sign in
     _serve(port=port, ui=True, open_browser=not no_browser)
 
 

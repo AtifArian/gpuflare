@@ -10,6 +10,7 @@ interface Ctx {
   settings: Settings | null; saveSettings: (p: Partial<Settings>) => Promise<void>; resetSettings: () => Promise<void>;
   gpus: Gpu[]; runs: Run[]; refreshRuns: () => Promise<void>; stats: Stats | null;
   account: Account | null; refreshAccount: () => Promise<void>;
+  welcome: boolean; openWelcome: () => void; closeWelcome: (to?: Page) => void;
   toast: (msg: string, err?: boolean) => void;
   page: Page; go: (p: Page) => void;
   selectedRun: string | null; selectRun: (id: string | null) => void;
@@ -30,6 +31,8 @@ export function Provider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [page, setPage] = useState<Page>("runs");
   const [selectedRun, selectRun] = useState<string | null>(null);
+  const [welcome, setWelcome] = useState(false);
+  const decided = useRef(false);
   const [seed, setSeed] = useState<Job | null>(null);
   const seen = useRef<Record<string, string>>({});          // run id -> last seen state, to notice transitions
   const warned = useRef<Set<string>>(new Set());            // runs already warned about 80% of the cap
@@ -55,11 +58,28 @@ export function Provider({ children }: { children: ReactNode }) {
     api<Settings>("/settings").then(setSettings).catch(e => toast(e.message, true));
     api<{ gpus: Gpu[] }>("/gpus").then(g => setGpus(g.gpus)).catch(() => {});
     refreshAccount(); refreshRuns();
+    window.addEventListener("focus", refreshAccount);       // back from modal.com or a terminal: the sign-in may have changed
     const a = setInterval(refreshRuns, 4000);
     const b = setInterval(() => api<Stats>("/stats").then(setStats).catch(() => {}), 6000);
     api<Stats>("/stats").then(setStats).catch(() => {});
-    return () => { clearInterval(a); clearInterval(b); };
+    return () => { clearInterval(a); clearInterval(b); window.removeEventListener("focus", refreshAccount); };
   }, [refreshAccount, refreshRuns, toast]);
+
+  // welcome page: only if signed out when the app opens. It then stays until closed, so the payment step is seen.
+  useEffect(() => {
+    if (!account || decided.current) return;
+    decided.current = true;
+    if (!account.signed_in && !sessionStorage.getItem("gf-skip-welcome")) setWelcome(true);
+  }, [account]);
+  const openWelcome = useCallback(() => setWelcome(true), []);
+  const closeWelcome = useCallback((to?: Page) => { sessionStorage.setItem("gf-skip-welcome", "1"); if (to) setPage(to); setWelcome(false); }, []);
+
+  // Modal's browser sign-in finishes on its own: poll until it does
+  useEffect(() => {
+    if (!account?.login_running) return;
+    const t = setInterval(refreshAccount, 2000);
+    return () => clearInterval(t);
+  }, [account?.login_running, refreshAccount]);
 
   // appearance
   useEffect(() => {
@@ -109,9 +129,9 @@ export function Provider({ children }: { children: ReactNode }) {
   }, [runs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo<Ctx>(() => ({
-    settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast,
+    settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, welcome, openWelcome, closeWelcome,
     page, go: setPage, selectedRun, selectRun, seed, startFrom: (j: Job) => { setSeed(j); setPage("new"); },
-  }), [settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, page, selectedRun, seed]);
+  }), [settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, welcome, openWelcome, closeWelcome, page, selectedRun, seed]);
 
   return (
     <C.Provider value={value}>

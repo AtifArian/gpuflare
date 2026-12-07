@@ -24,6 +24,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .app.still *, .app.still *::before, .app.still *::after { transition: none !important; animation: none !important; }
 .app.cmp .row { padding: 8px 18px; }
 .m { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: .92em; }
+a { color: var(--fl); }
 .hidden { display: none !important; }
 .muted { color: var(--tx3); } .t2 { color: var(--tx2); } .ok { color: var(--ok); } .bad { color: var(--er); } .warn { color: var(--wn); }
 

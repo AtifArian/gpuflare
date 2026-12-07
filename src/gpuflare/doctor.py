@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import shutil
 import sys
@@ -16,7 +17,38 @@ from . import __version__
 UPDATE_COMMAND = "python -m pip install -U modal"
 
 
+def _config_stamp() -> tuple[int, int] | None:
+    try:
+        from modal.config import user_config_path
+        s = os.stat(user_config_path)
+        return s.st_mtime_ns, s.st_size          # size too: Modal empties the file before rewriting it
+    except OSError:
+        return None
+
+
+_stamp = _config_stamp()
+
+
+def sync_login() -> None:
+    """Modal reads ~/.modal.toml once per process. Re-read it after a sign-in or account switch."""
+    global _stamp
+    now = _config_stamp()
+    if now == _stamp:
+        return
+    try:
+        # ponytail: private Modal internals (checked on 1.7.0); if they move, restarting gpuflare does the same job
+        from modal import config as mc
+        from modal.client import _Client
+        mc._user_config = mc._read_user_config()
+        mc._profile = os.environ.get("MODAL_PROFILE") or mc._config_active_profile()
+        _Client._client_from_env = None
+    except Exception:
+        return                      # e.g. the file is half written: try again on the next call
+    _stamp = now
+
+
 def has_token() -> bool:
+    sync_login()
     try:
         from modal.config import config
         return bool(config.get("token_id"))
@@ -75,12 +107,13 @@ def report(output_folder: str = "") -> dict:
     else:
         items.append(_item("Modal", "client", "Modal client installed", "modal is not installed.", "fail",
                            {"label": "Copy install command", "kind": "copy", "value": "python -m pip install modal"}))
-    token = has_token()
-    if not token:
-        items.append(_item("Modal", "token", "Signed in to Modal", "No Modal token found.", "fail",
+    who = account.info()
+    if not who["signed_in"]:
+        items.append(_item("Modal", "token", "Signed in to Modal",
+                           "Your saved Modal token no longer works." if who["expired"] else "No Modal token found.", "fail",
                            {"label": "Sign in", "kind": "login", "value": ""}))
     else:
-        ws = account.workspace()
+        ws = who["workspace"]
         items.append(_item("Modal", "token", "Signed in to Modal", f"Workspace {ws}" if ws else "Token found", "ok"))
         try:
             modal.Volume.from_name("gpuflare-files", create_if_missing=True, version=2).hydrate()

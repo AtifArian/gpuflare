@@ -2,12 +2,13 @@ import { ReactNode, useEffect, useMemo, useState } from "react";
 import {
   IconAdjustmentsDollar, IconBell, IconCloud, IconCloudLock, IconCode, IconColorSwatch, IconCpu, IconDatabase, IconDeviceDesktop,
   IconDownload, IconExternalLink, IconFlame, IconFolder, IconFolderOpen, IconHandFinger, IconHistory, IconKeyboard, IconLayoutDistributeHorizontal, IconLayoutBottombar,
-  IconLogin, IconPalette, IconPhoto, IconPlayerPlay, IconPower, IconReceipt, IconRefresh, IconRotate, IconScale, IconSearch, IconShieldDollar,
+  IconPalette, IconPhoto, IconPlayerPlay, IconPower, IconReceipt, IconRefresh, IconRotate, IconScale, IconSearch, IconShieldDollar,
   IconSparkles, IconSunMoon, IconTypography, IconUserCircle, IconVolume, IconCircleCheck, IconAlertCircle, IconCoin, IconFileText,
 } from "@tabler/icons-react";
 import { api } from "../api";
 import { FileBrowser, Seg, Toggle, useCopy } from "../components";
 import { useApp } from "../store";
+import { SignIn } from "./Welcome";
 import type { Settings } from "../types";
 import { bytes, money } from "../util";
 
@@ -36,8 +37,12 @@ export default function SettingsPage() {
   const copy = useCopy(toast);
 
   const loadStorage = () => api<any>("/storage").then(r => { setCache(r.cache); setVol(r.volume); setVolErr(""); }).catch(e => setVolErr(e.message));
-  useEffect(() => { api<any>("/about").then(setAbout).catch(() => {}); loadStorage(); }, []);
-  useEffect(() => { if (account?.login_running) { const t = setInterval(refreshAccount, 3000); return () => clearInterval(t); } }, [account?.login_running, refreshAccount]);
+  useEffect(() => { api<any>("/about").then(setAbout).catch(() => {}); loadStorage(); refreshAccount(); }, []);
+
+  const switchTo = async (name: string) => {
+    try { await api("/account/switch", { method: "POST", json: { name } }); await refreshAccount(); setVol(null); loadStorage(); toast(`Now using ${name}`); }
+    catch (e: any) { toast(e.message, true); }
+  };
 
   const rows = useMemo<RowDef[]>(() => {
     if (!s) return [];
@@ -129,20 +134,47 @@ export default function SettingsPage() {
         <div style={{ maxWidth: 820, minWidth: 0 }}>
           {query ? title("Search results", `${visible.length} setting${visible.length === 1 ? "" : "s"} match “${q}”.`) : title(...heads[sec])}
 
-          {!query && sec === "account" && (account?.signed_in
-            ? <div className="card" style={{ marginTop: 22, padding: 20, display: "flex", alignItems: "center", gap: 16 }}>
+          {!query && sec === "account" && !account && <div className="card sub" style={{ marginTop: 22, padding: 20 }}>Checking Modal…</div>}
+          {!query && sec === "account" && account && (account.signed_in
+            ? <>
+              <div className="card" style={{ marginTop: 22, padding: 20, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
                 <span style={{ width: 48, height: 48, borderRadius: 12, background: "var(--flb)", color: "var(--fl)", display: "grid", placeItems: "center", fontWeight: 600, fontSize: 16 }}>{(account.workspace || "M").slice(0, 2).toUpperCase()}</span>
-                <div><div style={{ fontWeight: 600, fontSize: 15 }}>{account.workspace ?? "Modal account"}</div>
+                <div style={{ flex: 1, minWidth: 220 }}><div style={{ fontWeight: 600, fontSize: 15 }}>{account.workspace ?? "Modal account"}</div>
                   <div className="sub" style={{ marginTop: 2 }}>Signed in on this computer. gpuflare never sees or stores your token; Modal keeps it.</div></div>
+                <SignIn label="Add another account" className="btn" />
               </div>
+            </>
             : <div className="card" style={{ marginTop: 22, padding: 32, textAlign: "center" }}>
                 <span style={{ width: 52, height: 52, borderRadius: 14, background: "var(--s2)", border: "1px solid var(--ln)", display: "inline-grid", placeItems: "center" }}><IconCloudLock size={24} color="var(--tx2)" /></span>
-                <div style={{ fontSize: 17, fontWeight: 600, marginTop: 14 }}>Sign in to Modal</div>
-                <div className="sub" style={{ margin: "4px auto 18px", maxWidth: 420 }}>Opens Modal in your browser. Approve the request there and you come back signed in.</div>
-                <button className="btn ink lg" onClick={async () => { await api("/account/login", { method: "POST" }); refreshAccount(); toast("Finish signing in in your browser"); }}>
-                  <IconLogin size={15} />{account?.login_running ? "Waiting for your browser…" : "Sign in with Modal"}</button>
+                <div style={{ fontSize: 17, fontWeight: 600, marginTop: 14 }}>{account?.expired ? "Sign in again" : "Sign in to Modal"}</div>
+                <div className="sub" style={{ margin: "4px auto 18px", maxWidth: 420 }}>{account?.expired && "Your saved token was deleted or has expired. "}Opens Modal in your browser. Approve the request there and you come back signed in.</div>
+                <SignIn />
                 <div className="sub" style={{ marginTop: 14 }}>New Modal accounts include $30 of compute per month; a payment method is needed to run GPU jobs.</div>
               </div>)}
+          {!query && sec === "account" && account && account.profiles.length > 1 && <>
+            <div className="grp" style={{ margin: "22px 0 8px 2px" }}>Accounts on this computer</div>
+            <div className="card" style={{ padding: 0 }}>
+              {account.profiles.map(p => (
+                <div key={p.name} className="row">
+                  <span className="rico"><IconUserCircle size={16} /></span>
+                  <div style={{ minWidth: 0 }}><div className="rt">{p.name}</div>{p.workspace?.startsWith("Unknown") ? <div className="sub">{p.workspace.includes("authentication") ? "Its token was deleted or has expired" : "Could not check it just now"}</div>
+                    : p.workspace && p.workspace !== p.name && <div className="sub">Workspace {p.workspace}</div>}</div>
+                  {p.active ? <span className={account.signed_in ? "ok" : "warn"}>{account.signed_in ? "In use" : "Selected"}</span> : <button className="btn" onClick={() => switchTo(p.name)}>Switch to this</button>}
+                </div>
+              ))}
+            </div>
+          </>}
+          {!query && sec === "account" && account?.signed_in && <>
+            <div className="grp" style={{ margin: "22px 0 8px 2px" }}>Signing out</div>
+            <div className="card" style={{ padding: 16 }}>
+              <div className="sub">Modal has no log-out command. To cut this computer off from your account:</div>
+              <ol style={{ margin: "8px 0 0", paddingLeft: 18, lineHeight: 1.8 }}>
+                <li>Delete its token at <a href="https://modal.com/settings/tokens" target="_blank" rel="noreferrer">modal.com/settings/tokens</a>. It stops working at once.</li>
+                <li>Optional: remove that account from the file <span className="m">.modal.toml</span> in your user folder.</li>
+              </ol>
+            </div>
+          </>}
+          {!query && sec === "account" && <div className="sub" style={{ marginTop: 16 }}>gpuflare is a front end for Modal. Anything you do here, you can also do with Modal itself and its command line.</div>}
 
           {groups.map(([g, rs]) => (
             <div key={g}>

@@ -55,6 +55,10 @@ export interface Inspect {
 export interface Preflight { ok: boolean; errors: string[]; warnings: string[]; detected: Record<string, any> }
 export interface DoctorItem { group: string; id: string; name: string; detail: string; state: "ok" | "warn" | "fail" | "info"; action: { label: string; kind: string; value: string } | null }
 export interface Doctor { checks: DoctorItem[]; checked_at: number; ok: number; warn: number; total: number; note: string }
-export interface Account { signed_in: boolean; workspace: string | null; login_running: boolean }
+export interface Account {
+  signed_in: boolean; expired: boolean; workspace: string | null;
+  login_running: boolean; login_failed: boolean; login_url: string | null; login_code: string | null;
+  profiles: { name: string; workspace?: string; active: boolean }[];
+}
 export interface Stats { live: number; month_spend: number; month: string }
 export interface FsListing { path: string; parent: string | null; home: string; drives: string[]; entries: { name: string; dir: boolean; size: number | null }[]; truncated: boolean }

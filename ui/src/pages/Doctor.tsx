@@ -3,6 +3,7 @@ import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconExternalLink, Icon
 import { api } from "../api";
 import { FileBrowser, Seg, useCopy } from "../components";
 import { useApp } from "../store";
+import { SignIn } from "./Welcome";
 import type { Doctor as D } from "../types";
 
 const ICON = {
@@ -10,7 +11,7 @@ const ICON = {
 } as const;
 
 export default function Doctor() {
-  const { account, refreshAccount, settings, saveSettings, go, toast } = useApp();
+  const { account, refreshAccount, settings, saveSettings, go, toast, openWelcome } = useApp();
   const [d, setD] = useState<D | null>(null);
   const [busy, setBusy] = useState(false);
   const [browse, setBrowse] = useState(false);
@@ -23,12 +24,6 @@ export default function Doctor() {
   }, [toast]);
   useEffect(() => { run(); }, [run]);
 
-  // after "Sign in", Modal's own browser flow finishes on its own: poll until it does
-  useEffect(() => {
-    if (!account?.login_running) return;
-    const t = setInterval(async () => { await refreshAccount(); }, 3000);
-    return () => clearInterval(t);
-  }, [account?.login_running, refreshAccount]);
   useEffect(() => { if (account?.signed_in && d && d.checks.some(c => c.id === "token" && c.state === "fail")) run(); }, [account?.signed_in]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = async (a: NonNullable<D["checks"][number]["action"]>) => {
@@ -89,11 +84,12 @@ export default function Doctor() {
             </div>
             <div className="kv"><span className="sub">Workspace</span><span className="m">{account?.workspace ?? "–"}</span><span /></div>
             <div className="kv"><span className="sub">GPU limit</span><span>Up to {settings.gpu_limit} at once</span><button className="btn" onClick={() => go("settings")}>Change</button></div>
+            {!account?.signed_in && <div style={{ marginTop: 12 }}><SignIn className="btn ink" /></div>}
             <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-              {!account?.signed_in && <button className="btn ink" style={{ flex: 1, justifyContent: "center" }} onClick={() => act({ label: "", kind: "login", value: "" })}>{account?.login_running ? "Waiting for your browser…" : "Sign in with Modal"}</button>}
               <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => window.open("https://modal.com/settings", "_blank", "noopener")}><IconExternalLink size={14} />Open Modal billing</button>
             </div>
             <div className="sub muted" style={{ marginTop: 10 }}>gpuflare never sees or stores your Modal token; sign-in is Modal's own browser flow.</div>
+            <button className="linkbtn" style={{ marginTop: 8 }} onClick={openWelcome}>Show the welcome screen</button>
           </div>
 
           <div className="card" style={{ flex: 1 }}>

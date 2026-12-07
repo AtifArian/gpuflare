@@ -2,7 +2,23 @@
 
 Use [Modal](https://modal.com) cloud GPUs from your own computer. Install, log in once, run. No cloud expertise needed.
 
-> **Status: early (v0.1, CLI only).** Blender rendering and "run my script on a GPU" are working and tested on Modal. A dashboard and a desktop app are planned.
+> **Status: early (v0.1).** Blender rendering and "run my script on a GPU" are working and tested on Modal. There is a command line and a local dashboard (`gpuflare ui`, needs the `ui` extra); a desktop app is planned.
+
+## It is all plain Modal
+
+gpuflare is a front end for Modal. **Anything you can do here, you can already do with Modal itself and its command line.** gpuflare saves you writing the code and remembering the commands. It is free, it has no server of its own, and Modal bills you directly.
+
+| In gpuflare | With Modal directly |
+|---|---|
+| Sign in | `modal setup` |
+| Switch account | `modal profile activate NAME` |
+| Render or run a script | write a Python file with Modal's SDK, then `modal run` |
+| Runs, logs, stop | `modal app list`, `modal app logs APP_ID`, `modal app stop APP_ID` |
+| Download results | `modal volume get gpuflare-files JOB/frames` (scripts: `JOB/results`) |
+| Delete stored files | `modal volume rm -r gpuflare-files JOB` |
+| Prices and spending | `modal billing rates`, `modal billing summary` |
+
+There is no log-out in either: Modal has no such command. Delete this computer's token at [modal.com/settings/tokens](https://modal.com/settings/tokens).
 
 ## What you can do with it
 

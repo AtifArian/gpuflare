@@ -8,6 +8,7 @@ import Runs from "./pages/Runs";
 import Prompts from "./pages/Prompts";
 import Doctor from "./pages/Doctor";
 import SettingsPage from "./pages/Settings";
+import Welcome from "./pages/Welcome";
 
 export default function App() {
   if (!hasToken()) {
@@ -26,7 +27,7 @@ export default function App() {
 const NAV: [Page, string, typeof IconPlus][] = [["new", "New job", IconPlus], ["runs", "Runs", IconListDetails], ["prompts", "AI prompts", IconMessage2], ["doctor", "Doctor and setup", IconStethoscope]];
 
 function Shell() {
-  const { page, go, runs, account, settings, selectedRun, toast } = useApp();
+  const { page, go, runs, account, settings, selectedRun, toast, welcome } = useApp();
   const live = runs.filter(r => isLive(r.state)).length;
 
   useEffect(() => {
@@ -46,6 +47,7 @@ function Shell() {
     return () => window.removeEventListener("keydown", onKey);
   }, [go, selectedRun, toast]);
 
+  if (welcome) return <Welcome />;
   return (
     <div className={"app" + (settings?.compact ? " cmp" : "") + (settings && !settings.motion ? " still" : "")}>
       <aside className="side">
