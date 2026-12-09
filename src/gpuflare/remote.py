@@ -2,7 +2,9 @@
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -79,15 +81,61 @@ def _watch(out: Path, start: int, end: int, stop: threading.Event, seen: dict) -
         stop.wait(0.05)
 
 
-def run_script(job: str, entry: str) -> str:
+def join_frames(job: str, start: int, end: int, fps: int, complete: bool, frames_sub: str = "frames") -> str:
+    """Optional cloud version of the local join, run on a CPU container."""
+    from .join import join_local
+    _reload()
+    tmp = Path(tempfile.gettempdir(), f"{job}.mp4")   # ffmpeg seeks while writing; give it a normal disk
+    join_local(Path(ROOT, job, frames_sub), start, fps, tmp, end, complete)
+    shutil.copyfile(tmp, Path(ROOT, job, f"{job}.mp4"))
+    _commit()
+    return f"{job}.mp4"
+
+
+def fetch_kaggle(handle: str) -> str:
+    """Download a public Kaggle dataset onto the volume (CPU container). Kept there, so the next run skips it."""
+    os.environ["KAGGLEHUB_CACHE"] = f"{ROOT}/_kaggle"
+    import kagglehub
+    _reload()
+    try:
+        path = kagglehub.dataset_download(handle)
+    except Exception as e:
+        raise RuntimeError(f"Kaggle would not give out {handle!r}: it may be private, ask you to accept rules, "
+                           f"or the link is wrong. ({e})") from None
+    _commit()
+    return path
+
+
+def _link(target: Path, name: str) -> None:
+    os.makedirs(os.path.dirname(name), exist_ok=True)
+    if not os.path.lexists(name):
+        os.symlink(target, name)
+
+
+def _files(folder: Path) -> set[Path]:
+    return {p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+
+def run_script(job: str, entry: str, data_dir: str = "", slug: str = "") -> str:
     _reload()
     base = Path(ROOT, job)
     for d in ("data", "results", "ckpt"):
         (base / d).mkdir(parents=True, exist_ok=True)
-        if not os.path.lexists(f"/{d}"):
-            os.symlink(base / d, f"/{d}")   # user scripts use /data, /results, /ckpt
+    data = Path(data_dir) if data_dir else base / "data"
+    _link(data, "/data")                    # user scripts use /data, /results, /ckpt
+    _link(base / "results", "/results")
+    _link(base / "ckpt", "/ckpt")
+    _link(base / "results", "/kaggle/working")          # so a Kaggle notebook runs without edits
+    if slug:
+        _link(data, f"/kaggle/input/{slug}")
+    work = base / "in"
+    before = _files(work)
     try:
-        subprocess.run(["python", "-u", str(base / "in" / entry)], check=True, cwd=base / "in")
+        subprocess.run(["python", "-u", str(work / entry)], check=True, cwd=work)
     finally:
+        for new in _files(work) - before:   # df.to_csv("submission.csv") counts as a result too
+            out = base / "results" / new.relative_to(work)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(new), str(out))
         _commit()
     return "script finished"

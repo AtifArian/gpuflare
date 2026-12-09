@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +37,7 @@ PUBLIC_RUN_FIELDS = ("id", "job", "mode", "kind", "gpu", "count", "app_id", "sta
 
 class PullRequest(BaseModel):
     dest: str
+    files: list[str] | None = None      # None = everything that is missing
 
 
 class InspectRequest(BaseModel):
@@ -59,6 +60,8 @@ class TomlText(BaseModel):
 
 class JoinRequest(BaseModel):
     fps: int | None = None
+    dest: str = ""                      # the job's download folder; defaults to where it was pulled
+    where: Literal["pc", "cloud"] = "pc"
 
 
 class SwitchRequest(BaseModel):
@@ -95,7 +98,9 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         from . import engine as _engine
         engine = _engine
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gpuflare-worker")
-    pulls: dict[str, dict] = {}          # run id -> latest pull state {id, state, progress, dest, error}
+    pulls: dict[str, dict] = {}          # run id -> latest pull state {id, state, progress, done, dest, error}
+    joining: set[str] = set()            # run ids with a join thread in this process
+    joining_lock = threading.Lock()
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -266,7 +271,12 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
     def runs_list():
         days = settings.load()["history_days"]       # older runs are hidden from the list, never deleted
         cutoff = 0 if days == "all" else time.time() - int(days) * 86400
-        return [run_view(r) for r in state.list_runs() if r["started"] >= cutoff]
+        runs = [r for r in state.list_runs() if r["started"] >= cutoff]
+        for r in runs:
+            if (r.get("join") or {}).get("state") == "running":
+                _watch_join(r)                       # picks up a join left over from before a restart
+        fresh = {r["id"]: r for r in state.list_runs()}       # a stale join may just have been marked as failed
+        return [run_view(fresh.get(r["id"], r)) for r in runs]
 
     @api.post("/runs/{run_id}/repeat", status_code=202)
     def run_repeat(run_id: str):
@@ -274,15 +284,16 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         if run.get("kind") == "test" and run.get("origin"):
             new = engine.begin_test(Job(**run["origin"]))
         elif run.get("spec"):
-            new = engine.begin(Job(**run["spec"]))
+            new = engine.begin(Job(**{**run["spec"], "project": ""}))      # send what the code uses, as New job does
         else:
             raise GpuflareError("no_spec", "This run was made by an older version and can't be repeated.")
         pool.submit(_guard, engine.execute, new["id"])
         return run_view(new)
 
     @api.get("/runs/{run_id}/files")
-    def run_files(run_id: str):
-        return engine.run_files(state.get(run_id))
+    def run_files(run_id: str, dest: str = ""):
+        res = engine.run_files(state.get(run_id), dest or None)
+        return {**res, "pulling": pulls.get(run_id, {}).get("state") == "running"}
 
     @api.post("/runs/{run_id}/open-folder")
     def run_open_folder(run_id: str):
@@ -371,11 +382,11 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
                 logs.close()
 
     # ---- pull / join / preview -----------------------------------------------------------------------------
-    def _pull_worker(run: dict, dest: str, ps: dict):
+    def _pull_worker(run: dict, dest: str, files: list[str] | None, ps: dict):
         def progress(fd, ft, bd, bt):
             ps["progress"] = {"files_done": fd, "files_total": ft, "bytes_done": bd, "bytes_total": bt}
         try:
-            res = engine.pull(run, dest, progress)
+            res = engine.pull(run, dest, progress, only=files, on_file=ps["done"].append)
             state.update(run["id"], pulled_to=res["dest"])
             ps.update(state="done", dest=res["dest"])
         except GpuflareError as e:
@@ -389,9 +400,9 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         cur = pulls.get(run_id)
         if cur and cur["state"] == "running":
             return {"pull_id": cur["id"]}
-        ps = {"id": uuid.uuid4().hex[:8], "state": "running", "progress": None, "dest": None, "error": None}
+        ps = {"id": uuid.uuid4().hex[:8], "state": "running", "progress": None, "done": [], "dest": None, "error": None}
         pulls[run_id] = ps
-        pool.submit(_pull_worker, run, body.dest, ps)
+        pool.submit(_pull_worker, run, body.dest, body.files, ps)
         return {"pull_id": ps["id"]}
 
     @api.get("/runs/{run_id}/pull/events")
@@ -399,7 +410,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
         state.get(run_id)
 
         async def stream():
-            last = None
+            last, sent = None, 0
             while True:
                 if await request.is_disconnected():
                     return
@@ -409,7 +420,9 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
                     return
                 snap = json.dumps([ps["state"], ps["progress"]])
                 if snap != last and ps["progress"]:
-                    yield _sse("pull_progress", ps["progress"])
+                    new = ps["done"][sent:]
+                    sent += len(new)
+                    yield _sse("pull_progress", {**ps["progress"], "new": new})
                     last = snap
                 if ps["state"] == "done":
                     yield _sse("pull_done", {"dest": ps["dest"]})
@@ -420,27 +433,68 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
                 await asyncio.sleep(0.5)
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
+    def _watch_join(run: dict) -> None:
+        """Make sure a thread is looking after a join marked 'running'. A cloud join survives a restart of
+        gpuflare (Modal still has it); a join on this computer does not."""
+        run_id = run["id"]
+        with joining_lock:
+            if run_id in joining:
+                return
+            j = state.get(run_id).get("join") or {}     # read again: `run` may be older than a join that just ended
+            if j.get("state") != "running":
+                return
+            if not j.get("call"):
+                state.update(run_id, join={**j, "state": "error", "error": "gpuflare was closed during the join. Start it again."})
+                return
+            joining.add(run_id)
+        _spawn_join(run_id, lambda: engine.finish_cloud_join(run, j["call"], j["dest"]))
+
+    def _spawn_join(run_id: str, work) -> None:
+        """Run a join on its own thread (it can take minutes) and record how it ended."""
+        def body():
+            try:
+                out = work()
+                state.update(run_id, join={**state.get(run_id)["join"], "state": "done", "output": str(out), "error": None})
+            except Exception as e:
+                state.update(run_id, join={**state.get(run_id)["join"], "state": "error", "output": None, "error": str(e)})
+            finally:
+                joining.discard(run_id)
+        threading.Thread(target=body, daemon=True).start()
+
     @api.post("/runs/{run_id}/join", status_code=202)
     def join_start(run_id: str, body: JoinRequest | None = None):
         from . import join as _join
+        body = body or JoinRequest()
         run = state.get(run_id)
-        if not run.get("pulled_to"):
+        dest = body.dest or (str(Path(run["pulled_to"]).parent) if run.get("pulled_to") else "")
+        if not dest and body.where == "pc":
             raise GpuflareError("not_pulled", "Download the results first (pull), then join.")
-        if run["mode"] != "blender":
+        if run["mode"] != "blender" or run.get("kind") == "test":
             raise GpuflareError("invalid_job", "Only rendered frames can be joined into a video.")
-        fps = body.fps if body and body.fps else run["fps"]
+        fps = body.fps or run["fps"]
         if not 1 <= fps <= 240:
             raise GpuflareError("invalid_job", "fps must be between 1 and 240.")
+        if not dest:
+            raise GpuflareError("invalid_job", "Choose a download folder for the video.")
+        folder = Path(dest).expanduser()
 
-        def work():
-            try:
-                out = _join.join_local(run["pulled_to"], run["start"], fps,
-                                       Path(run["pulled_to"]).parent / f"{run['job']}.mp4")
-                state.update(run_id, join={"state": "done", "output": str(out), "error": None})
-            except Exception as e:
-                state.update(run_id, join={"state": "error", "output": None, "error": str(e)})
-        state.update(run_id, join={"state": "running", "output": None, "error": None})
-        pool.submit(work)
+        with joining_lock:
+            if run_id in joining:
+                return {"state": "running"}
+            joining.add(run_id)
+        job = {"state": "running", "where": body.where, "dest": str(folder), "call": None, "output": None, "error": None}
+        state.update(run_id, join=job)
+
+        def on_pc():
+            return _join.join_local(folder / (run.get("frames_dir") or "frames"), run["start"], fps, folder / f"{run['job']}.mp4",
+                                    run.get("end"), run["state"] == "done")
+
+        def on_modal():
+            call = engine.start_cloud_join(run, fps)
+            state.update(run_id, join={**job, "call": call})
+            return engine.finish_cloud_join(run, call, folder)
+
+        _spawn_join(run_id, on_modal if body.where == "cloud" else on_pc)
         return {"state": "running"}
 
     @api.get("/runs/{run_id}/preview")

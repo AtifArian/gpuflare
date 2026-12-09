@@ -27,29 +27,44 @@ def _rank(rows: list[dict]) -> dict:
 def _row(name: str) -> dict:
     return {"name": name, "vram_gb": plan.VRAM_GB.get(name), "usd_per_hour": plan.rate(name) * 3600,
             "rel_speed": _speed(name), "source": None, "s_per_frame": None, "startup_s": None,
-            "minutes": None, "cost_low": None, "cost_high": None}
+            "minutes": None, "cost_low": None, "cost_high": None, "basis": None}
 
 
 def blender_table(entry: str, frames: int, containers: int) -> dict:
+    """A finished render of this scene is used as it is. A test render times only a few frames, so its figure is
+    corrected by how far earlier tests were from their real renders."""
     hist = history.latest(history.scene_key(entry), "frame")
-    base = max(hist.values(), key=lambda r: r["ts"]) if hist else None
+    rendered = lambda h: h.get("source") == "render"                                        # noqa: E731
+    base = max(hist.values(), key=lambda r: (rendered(r), r["ts"])) if hist else None
+    fix = history.correction()
+    adjusted = None
     rows = []
     for name in _names():
         r = _row(name)
-        h = hist.get(name)
+        own = name in hist
+        h = hist.get(name) or base
         if h:
-            r.update(source="measured", s_per_frame=h["s_per_frame"], startup_s=h.get("startup_s", STARTUP_DEFAULT))
-        elif base:
-            r.update(source="scaled", s_per_frame=base["s_per_frame"] * _speed(base["gpu"]) / _speed(name),
-                     startup_s=base.get("startup_s", STARTUP_DEFAULT))
-        if r["s_per_frame"] is not None:
+            factor = fix[0] if fix and not rendered(h) else 1.0
+            scale = 1.0 if own else _speed(h["gpu"]) / _speed(name)
+            what = "your finished render" if rendered(h) else "a test"
+            note = f", adjusted ×{factor:.1f}" if factor != 1.0 else ""
+            if factor != 1.0:
+                adjusted = factor
+            r.update(source="measured" if own else "scaled", s_per_frame=h["s_per_frame"] * scale * factor,
+                     startup_s=h.get("startup_s", STARTUP_DEFAULT),
+                     basis=(what if own else f"{what} on {h['gpu']}, scaled (rough)") + note)
             secs = r["startup_s"] + -(-frames // max(containers, 1)) * r["s_per_frame"]
             cost = max(containers, 1) * secs * plan.rate(name)
-            spread = 0.10 if r["source"] == "measured" else 0.30      # a scaled figure is a guess: say so with a wider range
+            if not own:
+                spread = 0.35                          # another GPU: a guess, so say so with a wide range
+            elif rendered(h):
+                spread = 0.10
+            else:
+                spread = 0.15 if fix and fix[1] >= 3 else 0.25
             r.update(minutes=secs / 60, cost_low=cost * (1 - spread), cost_high=cost * (1 + spread))
         rows.append(r)
-    return {"kind": "blender", "baseline": ({"gpu": base["gpu"], "source": "test"} if base else None),
-            "rows": rows, "rank": _rank(rows), "prices_updated": plan.PRICES_UPDATED}
+    return {"kind": "blender", "baseline": ({"gpu": base["gpu"], "source": "render" if rendered(base) else "test"} if base else None),
+            "adjusted": adjusted, "rows": rows, "rank": _rank(rows), "prices_updated": plan.PRICES_UPDATED}
 
 
 def script_table(entry: str) -> dict:

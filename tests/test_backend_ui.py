@@ -108,7 +108,7 @@ def test_inspect_script_finds_requirements_and_folder(tmp_path):
     (tmp_path / "requirements.txt").write_text("numpy\n")
     r = preflight.inspect("script", str(tmp_path / "train.py"))
     assert r["ok"] and r["python"] == "3.11" and r["requirements"].endswith("requirements.txt")
-    assert r["folder_files"] == 3 and r["folder_ok"] and not r["notebook"]
+    assert not r["notebook"] and r["sends"] == [] and r["packages"] == []     # util.py is not imported: not sent
 
 
 def test_inspect_reports_problems_without_raising(tmp_path):
@@ -157,8 +157,8 @@ def test_job_toml_roundtrip_and_errors():
 
 # ---- API ---------------------------------------------------------------------------------------------------
 class UiEngine(FakeEngine):
-    def run_files(self, run, limit=500):
-        return {"count": 1, "bytes": 5, "truncated": False, "files": [{"path": "out.txt", "size": 5}]}
+    def run_files(self, run, dest=None):
+        return {"count": 1, "bytes": 5, "folder": dest, "files": [{"path": "out.txt", "size": 5, "local": False}]}
 
 
 @pytest.fixture

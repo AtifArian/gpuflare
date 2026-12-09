@@ -63,6 +63,18 @@ def estimate_from_timing(data: dict, spawned: float, gpu: str, target: dict) -> 
     return est
 
 
+def measure_render(frames: dict[str, float], start: int, end: int, containers: int, spawned: float,
+                   startup_s: float) -> float | None:
+    """Seconds per frame a finished render really averaged: the estimate formula run backwards, from the time the
+    last frame reached the volume. None if this run didn't make every frame (gaps, or frames left by an earlier run)."""
+    times = [frames.get(f"frame_{n:04d}.png") for n in range(start, end + 1)]
+    if not times or any(not t or t < spawned - 5 for t in times):
+        return None
+    share = -(-len(times) // max(containers, 1))
+    s_per_frame = (max(times) - spawned - startup_s) / share
+    return s_per_frame if s_per_frame > 0 else None
+
+
 def project(estimate: dict, frames: int, containers: int, gpu: str) -> dict:
     """Project a full Blender run from a test render: per container, startup once plus its share of frames."""
     per_container = estimate["startup_s"] + -(-frames // containers) * estimate["s_per_frame"]

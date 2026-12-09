@@ -5,9 +5,10 @@ import glob
 import json
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
-from . import blend, notebook, plan, projects
+from . import blend, datasets, notebook, plan, projects
 from .job import Job
 
 _BPY_INFO = (
@@ -50,9 +51,28 @@ def find_blender() -> str | None:
     return None
 
 
+_SCENES: dict[tuple, dict] = {}          # (path, size, mtime) -> what Blender said about it
+_SCENE_LOCK = threading.Lock()           # one Blender at a time
+
+
 def blend_info(blend_file: str | Path) -> dict | None:
     """Engine, resolution, frame range, fps and unpacked image files, read by a local Blender in the background.
     None means the check could not run (no local Blender, or it failed)."""
+    try:
+        st = Path(blend_file).stat()
+        key = (str(Path(blend_file).resolve()), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+    with _SCENE_LOCK:
+        if key not in _SCENES:
+            info = _run_blender(blend_file)
+            if info is None:
+                return None                  # not remembered: Blender may be installed or fixed later
+            _SCENES[key] = info
+        return _SCENES[key]
+
+
+def _run_blender(blend_file: str | Path) -> dict | None:
     exe = find_blender()
     if not exe:
         return None
@@ -107,14 +127,16 @@ def inspect(mode: str, entry: str) -> dict:
             errors.append(err)
         folder = p.parent
         req = folder / "requirements.txt"
+        found = projects.analyze(p)
+        wanted, unknown = projects.packages(p, found)
+        size = projects.size_of(folder, found["files"])
         out.update(python=CLOUD_PYTHON, requirements=str(req) if req.is_file() else None, folder=str(folder),
-                   notebook=p.suffix == ".ipynb")
-        s = projects.summarize(folder)
-        out["folder_files"], out["folder_mb"] = s["files"], round(s["bytes"] / 1e6, 1)
-        out["folder_ok"] = s["bytes"] <= projects.MAX_BYTES
-        if s["bytes"] > projects.WARN_BYTES:
-            out["warnings"].append(f"This folder is {out['folder_mb']} MB. Put big data in the Data folder instead: "
-                                   "it is uploaded once and only re-sent when it changes.")
+                   notebook=p.suffix == ".ipynb", size_bytes=p.stat().st_size,
+                   sends=[f.as_posix() for f in found["files"]], sends_bytes=size,
+                   packages=wanted, unknown_imports=unknown)
+        if size > projects.MAX_BYTES:
+            errors.append(f"The files your code uses are {size / 1e6:.0f} MB. Put the big ones in a data folder "
+                          "and read them from /data.")
     out["ok"] = not errors
     return out
 
@@ -130,8 +152,11 @@ def preflight(job: Job) -> dict:
     entry = Path(job.entry) if job.entry else None
     if entry and not entry.is_file():
         errors.append(f"File not found: {job.entry}")
-    if job.data and not Path(job.data).is_dir():
-        errors.append(f"Data folder not found: {job.data}")
+    if job.data and not datasets.kaggle_handle(job.data):
+        if problem := datasets.kaggle_problem(job.data):
+            errors.append(problem)
+        elif not Path(job.data).is_dir():
+            errors.append(f"Data folder not found: {job.data}")
     if job.requirements and not Path(job.requirements).is_file():
         errors.append(f"requirements file not found: {job.requirements}")
     if job.project:
@@ -180,4 +205,12 @@ def preflight(job: Job) -> dict:
         err = check_script(entry)
         if err:
             errors.append(err)
+        elif not job.project:
+            found = projects.analyze(entry)
+            if projects.size_of(entry.resolve().parent, found["files"]) > projects.MAX_BYTES:
+                errors.append("The files your code uses are too big to send each run. Put them in a data folder.")
+            unknown = projects.packages(entry, found)[1] if not job.requirements else []
+            if unknown:
+                warnings.append(f"Not sure which package provides: {', '.join(unknown)}. If the run fails on that import, "
+                                "add a requirements.txt.")
     return {"ok": not errors, "errors": errors, "warnings": warnings, "detected": detected}

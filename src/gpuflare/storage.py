@@ -45,7 +45,8 @@ def delete_job(job: str) -> None:
     """Remove a job's inputs, frames and results from the volume. Refuses while a run of it is active."""
     if not _SAFE.fullmatch(job):
         raise GpuflareError("invalid_job", "Not a valid job folder name.")
-    if any(r.get("job") == job and r["state"] in ("running", "uploading") for r in state.list_runs()):
+    if any((r.get("job") == job or (job == "_kaggle" and r.get("mode") == "script"))
+           and r["state"] in ("running", "uploading") for r in state.list_runs()):
         raise GpuflareError("run_active", "A run of this job is still going. Stop it first.")
     try:
         _vol().remove_file(job, recursive=True)

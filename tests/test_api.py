@@ -61,7 +61,11 @@ class FakeEngine:
     def log_lines(self, run):
         return FakeLogs(["hello", "world"])
 
-    def pull(self, run, dest, progress=None):
+    def pull(self, run, dest, progress=None, only=None, on_file=None):
+        self.pulled_only = only
+        for name in ("a.txt", "b.txt"):
+            if on_file:
+                on_file(name)
         progress(1, 2, 10, 20)
         progress(2, 2, 20, 20)
         return {"dest": dest, "files": 2, "bytes": 20}

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import typer
 
-from . import doctor as _doctor, state
+from . import datasets, doctor as _doctor, state
 from .errors import GpuflareError
 from .job import Job, dump, load
 
@@ -100,10 +100,12 @@ def new(out: str = "job.toml"):
         j.frame_start = num("First frame", "1", int)
         j.frame_end = num("Last frame", "250", int)
     else:
-        j.data = ask(q.path("Data folder (blank for none)", default="", validate=lambda t: not t or Path(t).is_dir() or "folder not found"))
+        j.data = ask(q.path("Data folder or Kaggle dataset link (blank for none)", default="",
+                            validate=lambda t: not t or Path(t).is_dir() or bool(datasets.kaggle_handle(t))
+                            or datasets.kaggle_problem(t) or "folder not found"))
         j.requirements = ask(q.path("requirements.txt (blank for none)", default="", validate=lambda t: not t or Path(t).is_file() or "file not found"))
     j.gpu = ask(q.select("GPU", choices=GPUS, default="L40S" if blender else "L4"))
-    j.count = num("How many GPUs (parallel chunks)", "10", int) if blender else 1
+    j.count = num("How many GPUs? Few for short renders, more for long ones (each takes 1-2 min to start)", "", int) if blender else 1
     j.max_cost = num("Max spend in USD (jobs are stopped on Modal's side at this cap, approx.)", "5", float)
     j.validate(); dump(j, out)
     typer.echo(f"Saved {out}. Run it with: gpuflare run {out}")
@@ -197,7 +199,9 @@ def pull(dest: str = typer.Argument("gpuflare-out"), run_id: str = RUN):
     state.update(r["id"], pulled_to=res["dest"])
     typer.echo(f"Downloaded {res['files']} file(s) to {res['dest']}")
     if r["mode"] == "blender" and typer.confirm("Join frames into an mp4 on this PC (uses your CPU, no cloud cost)?", default=False):
-        frames = next(Path(dest).rglob("frame_*.png"), None)
-        if frames is None:
-            typer.echo("No frames found."); return
-        typer.echo(f"Wrote {join.join_local(frames.parent, r['start'], r['fps'], Path(dest) / (r['job'] + '.mp4'))}")
+        try:
+            out = join.join_local(res["dest"], r["start"], r["fps"], Path(dest) / (r["job"] + ".mp4"),
+                                  r.get("end"), r["state"] == "done")
+        except RuntimeError as e:
+            typer.echo(str(e)); raise typer.Exit(1)
+        typer.echo(f"Wrote {out}")

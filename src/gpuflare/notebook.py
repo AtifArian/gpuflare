@@ -29,4 +29,6 @@ def ipynb_to_py(path: str | Path) -> tuple[str, int]:
                 ln = "# [gpuflare] " + ln
             out.append(ln)
         out.append("")
-    return "\n".join(out) + "\n", skipped
+    # Jupyter provides display(); plain Python doesn't (a notebook importing it from IPython still gets the real one)
+    code = "\n".join(out).replace("../input/", "/kaggle/input/")       # older Kaggle notebooks use the relative path
+    return "display = print\n" + code + "\n", skipped

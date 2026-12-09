@@ -23,6 +23,10 @@ DEFAULTS: dict = {
     "notify": {"done": True, "fail": True, "cap80": True, "sound": False},
     "history_days": "90",         # "30" | "90" | "all": older runs are hidden from the list, never deleted
     "gpu_limit": 10,              # concurrent GPUs your Modal plan allows (Starter = 10)
+    "warn_cloud_join": True,      # explain that joining on this computer is better before joining on Modal
+    "nav_collapsed": False,       # main sidebar shrunk to icons
+    "runs_list_hidden": False,    # recent-runs panel tucked away
+    "onboarded": False,           # the first-run look-and-feel setup has been finished
 }
 _CHOICES = {"theme": ("system", "light", "dark"), "accent": ("flare", "cobalt", "violet", "teal", "graphite"),
             "priority": ("cost", "balanced", "fast"), "history_days": ("30", "90", "all")}

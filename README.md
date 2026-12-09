@@ -14,7 +14,8 @@ gpuflare is a front end for Modal. **Anything you can do here, you can already d
 | Switch account | `modal profile activate NAME` |
 | Render or run a script | write a Python file with Modal's SDK, then `modal run` |
 | Runs, logs, stop | `modal app list`, `modal app logs APP_ID`, `modal app stop APP_ID` |
-| Download results | `modal volume get gpuflare-files JOB/frames` (scripts: `JOB/results`) |
+| Download results | `modal volume get gpuflare-files JOB/FRAMES-FOLDER` (`modal volume ls gpuflare-files JOB` lists them; scripts: `JOB/results`) |
+| Join a video in the cloud (optional) | your own CPU function that runs ffmpeg |
 | Delete stored files | `modal volume rm -r gpuflare-files JOB` |
 | Prices and spending | `modal billing rates`, `modal billing summary` |
 
@@ -32,14 +33,14 @@ A real benchmark, from the script this project grew out of:
 | Local RTX 3060 | 56 min | - |
 | 10x L40S on Modal | about 6 min | about $1.50 |
 
-(1392 frames, 1080x1920, Eevee. The $1.50 included a 9-10 min CPU video join; gpuflare does the join on your own PC instead, only if you ask, so no cloud time is spent on it.)
+(1392 frames, 1080x1920, Eevee. The $1.50 included a 9-10 min CPU video join; gpuflare joins on your own PC, only if you ask, so no cloud time is spent on it. Joining on Modal's CPUs is there as an option.)
 
 ![Sample frames from a 1080x1920 Eevee animation](https://raw.githubusercontent.com/AtifArian/gpuflare/main/docs/img/sample-renders.jpg)
 
 *Sample frames from a 1080x1920 Eevee animation of the kind this was built for.*
 
 ### 2. Run AI models and any Python script on a GPU
-Inference, Whisper, TTS, diffusion, LLMs, or a Kaggle notebook. Point gpuflare at a script, a data folder and a `requirements.txt`, pick a GPU, and the results come back to your PC.
+Inference, Whisper, TTS, diffusion, LLMs, or a Kaggle notebook. Point gpuflare at a script or notebook, add a Kaggle dataset link or a data folder if it reads data, pick a GPU, and the results come back to your PC. The packages it imports are installed for you (or list them in `requirements.txt`).
 
 ### 3. Long training or research runs
 Scripts get `/data` (inputs), `/results` (outputs) and `/ckpt` (checkpoints that persist between runs), so a run can resume where it stopped. Results are downloaded at the end. (A dedicated training template with automatic restarts for runs over 24 h is planned.)
@@ -96,7 +97,7 @@ frame_end = 1392
 - Your render engine and settings are used as saved in the file.
 
 ### Running a Kaggle notebook or any script
-Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/kaggle_demo).
+Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. Often you can skip that step: a Kaggle notebook given its dataset link finds the data at `/kaggle/input/<name>`, and files it saves come back as results. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/kaggle_demo).
 
 ## Cost and safety
 - Every job has a `max_cost` (default $5). It becomes a time limit enforced by Modal on each container, so a runaway job is stopped even if your PC goes to sleep. It is an approximate cap, not an exact bill: retries can overshoot it.
@@ -108,7 +109,7 @@ Run `gpuflare prompt script` and paste the printed prompt, with your code, into 
 ## Known limits (v0.1)
 - Script mode runs one GPU container per job.
 - No dashboard or desktop app yet.
-- No direct Kaggle dataset download; upload your data folder.
+- Kaggle: public dataset links work as the data source; competition data and private datasets must be downloaded by you.
 - Windows is tested first; macOS and Linux should work but are untested.
 
 ## Development
