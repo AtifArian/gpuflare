@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { IconArrowUp, IconFile, IconFolder, IconFolderOpen, IconHome, IconX } from "@tabler/icons-react";
 import { api } from "./api";
 import type { FsListing } from "./types";
@@ -32,23 +33,24 @@ export function PathField({ value, onChange, placeholder, onBrowse, width }: { v
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** A dialog in the middle of the window. `keepOpen`: a click outside doesn't close it. */
+export function Modal({ title, onClose, children, small, keepOpen }: { title: string; onClose: () => void; children: ReactNode; small?: boolean; keepOpen?: boolean }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
-  return (
-    <div className="scrim" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label={title}>
-        <div style={{ display: "flex", alignItems: "center", padding: "14px 18px", borderBottom: "1px solid var(--ln)" }}>
-          <span className="h">{title}</span>
-          <button className="btn" style={{ marginLeft: "auto", height: 28, padding: "0 8px" }} onClick={onClose} aria-label="Close"><IconX size={14} /></button>
+  // on <body>: inside a blurred or animated panel, "fixed" would mean fixed to that panel
+  return createPortal(
+    <div className="scrim" onMouseDown={e => !keepOpen && e.target === e.currentTarget && onClose()}>
+      <div className={"modal" + (small ? " small" : "")} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="modalhead">
+          <span className="q2">{title}</span>
+          <button className="btn" style={{ marginLeft: "auto", minHeight: 32, padding: "0 9px" }} onClick={onClose} aria-label="Close"><IconX size={15} /></button>
         </div>
         {children}
       </div>
-    </div>
-  );
+    </div>, document.body);
 }
 
 /** Browse this computer's files through the local API (works in a browser as well as in the desktop app). */

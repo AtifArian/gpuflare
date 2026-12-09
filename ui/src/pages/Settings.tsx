@@ -1,10 +1,9 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import {
-  IconAdjustmentsDollar, IconBell, IconCloud, IconCloudLock, IconCode, IconColorSwatch, IconCpu, IconDatabase, IconDeviceDesktop,
+  IconAdjustmentsDollar, IconBell, IconCloud, IconCode, IconColorSwatch, IconCpu, IconDatabase, IconDeviceDesktop,
   IconDownload, IconExternalLink, IconFlame, IconFolder, IconFolderOpen, IconHandFinger, IconHistory, IconKeyboard, IconLayoutDistributeHorizontal, IconLayoutBottombar,
   IconPalette, IconPhoto, IconPlayerPlay, IconPower, IconReceipt, IconRefresh, IconRotate, IconScale, IconSearch, IconShieldDollar,
-  IconSparkles, IconSunMoon, IconTypography, IconUserCircle, IconVolume, IconCircleCheck, IconAlertCircle, IconCoin, IconFileText,
-} from "@tabler/icons-react";
+  IconSparkles, IconSunMoon, IconTypography, IconUserCircle, IconVolume, IconCircleCheck, IconAlertCircle, IconCoin, IconFileText, IconVideo } from "@tabler/icons-react";
 import { api } from "../api";
 import { FileBrowser, Seg, Toggle, useCopy } from "../components";
 import { useApp } from "../store";
@@ -25,7 +24,7 @@ const KEYS: [string, string][] = [["New job", "Ctrl N"], ["Runs", "Ctrl 2"], ["D
 interface RowDef { sec: Sec; group: string; icon: typeof IconCpu; title: string; desc?: string; ctl: ReactNode }
 
 export default function SettingsPage() {
-  const { settings: s, saveSettings: save, resetSettings, account, refreshAccount, stats, toast } = useApp();
+  const { settings: s, saveSettings: save, resetSettings, account, refreshAccount, stats, toast, ask, openSetup } = useApp();
   const [sec, setSec] = useState<Sec>("appearance");
   const [q, setQ] = useState("");
   const [browse, setBrowse] = useState(false);
@@ -33,7 +32,6 @@ export default function SettingsPage() {
   const [cache, setCache] = useState<{ bytes: number; files: number } | null>(null);
   const [vol, setVol] = useState<{ volume: string; bytes: number; jobs: { job: string; bytes: number; files: number; pulled: boolean; active: boolean }[] } | null>(null);
   const [volErr, setVolErr] = useState("");
-  const [confirm, setConfirm] = useState("");
   const copy = useCopy(toast);
 
   const loadStorage = () => api<any>("/storage").then(r => { setCache(r.cache); setVol(r.volume); setVolErr(""); }).catch(e => setVolErr(e.message));
@@ -47,7 +45,7 @@ export default function SettingsPage() {
   const rows = useMemo<RowDef[]>(() => {
     if (!s) return [];
     const set = <K extends keyof Settings>(k: K) => (v: Settings[K]) => save({ [k]: v } as Partial<Settings>);
-    const tg = (k: "always_test" | "auto_download" | "open_on_finish" | "compact" | "motion", label: string) => <Toggle on={s[k]} onChange={set(k)} label={label} />;
+    const tg = (k: "always_test" | "auto_download" | "open_on_finish" | "compact" | "motion" | "warn_cloud_join", label: string) => <Toggle on={s[k]} onChange={set(k)} label={label} />;
     const nt = (k: keyof Settings["notify"], label: string) => <Toggle on={s.notify[k]} label={label} onChange={v => save({ notify: { ...s.notify, [k]: v } })} />;
     const money$ = (k: "default_cap" | "hold_over", min: number) => (
       <div className="field m sm" style={{ width: 96 }}><span className="muted">$</span>
@@ -58,6 +56,8 @@ export default function SettingsPage() {
       { sec: "account", group: "Plan and billing", icon: IconExternalLink, title: "Modal billing", desc: "Billing, plan and spending limits are handled by Modal.",
         ctl: <button className="btn" onClick={() => window.open("https://modal.com/settings", "_blank", "noopener")}><IconExternalLink size={14} />Open Modal billing</button> },
       { sec: "account", group: "Plan and billing", icon: IconReceipt, title: "Spent this month", desc: "On GPUs launched from gpuflare. GPU time only, approximate.", ctl: <span className="m" style={{ fontSize: 14 }}>{money(stats?.month_spend)}</span> },
+      { sec: "appearance", group: "Theme", icon: IconSparkles, title: "Setup screens", desc: "Go through theme, colour, text size and animations again, one at a time.",
+        ctl: <button className="btn" onClick={openSetup}>Run setup again</button> },
       { sec: "appearance", group: "Theme", icon: IconSunMoon, title: "Theme", desc: "Follow the system, or always use light or dark",
         ctl: <Seg value={s.theme} options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]]} onChange={set("theme")} /> },
       { sec: "appearance", group: "Accent", icon: IconColorSwatch, title: "Accent color", desc: "Used for selection, progress and live compute",
@@ -79,6 +79,7 @@ export default function SettingsPage() {
         ctl: <><button className="btn" onClick={() => setBrowse(true)}>Change</button>{s.output_folder && <button className="btn" onClick={() => save({ output_folder: "" })}>Clear</button>}</> },
       { sec: "jobs", group: "Output", icon: IconDownload, title: "Download when a run finishes", desc: "Needs an output folder. Results go to a folder named after the job.", ctl: tg("auto_download", "Download when a run finishes") },
       { sec: "jobs", group: "Output", icon: IconFolderOpen, title: "Open the folder when it is downloaded", ctl: tg("open_on_finish", "Open folder") },
+      { sec: "jobs", group: "Output", icon: IconVideo, title: "Warn before joining a video on Modal", desc: "Joining on this computer is free; on Modal it uses a little credit.", ctl: tg("warn_cloud_join", "Warn before joining on Modal") },
       { sec: "notif", group: "Tell me when", icon: IconCircleCheck, title: "A run finishes", desc: "Includes the final cost", ctl: nt("done", "Run finishes") },
       { sec: "notif", group: "Tell me when", icon: IconAlertCircle, title: "A run fails or hits its cap", desc: "With the reason", ctl: nt("fail", "Run fails") },
       { sec: "notif", group: "Tell me when", icon: IconCoin, title: "Spending reaches 80% of the cap", desc: "Gives you time to stop the run", ctl: nt("cap80", "80% of cap") },
@@ -94,7 +95,7 @@ export default function SettingsPage() {
       { sec: "adv", group: "Diagnostics", icon: IconFileText, title: "App data folder", desc: about?.home ?? "", ctl: <button className="btn" disabled={!about} onClick={() => copy(about!.home, "Path copied")}>Copy path</button> },
       { sec: "adv", group: "Diagnostics", icon: IconDeviceDesktop, title: "Usage data and crash reports", desc: "gpuflare sends none. The only network calls are to Modal and, for the update check in Doctor, PyPI.", ctl: <span className="sub muted">Never sent</span> },
       { sec: "adv", group: "Reset", icon: IconRotate, title: "Reset all settings", desc: "Keeps your sign-in and run history",
-        ctl: <button className="btn dng" onClick={async () => { await resetSettings(); toast("Settings reset"); }}>Reset</button> },
+        ctl: <button className="btn dng" onClick={async () => { if (await ask({ title: "Reset all settings?", body: "Appearance, defaults and notifications go back to how they started. Your runs and files are kept.", yes: "Reset", danger: true })) { await resetSettings(); toast("Settings reset"); } }}>Reset</button> },
     ];
   }, [s, stats, about, cache, save, resetSettings, toast, copy]);
 
@@ -105,8 +106,8 @@ export default function SettingsPage() {
   for (const r of visible) { const k = query ? `${SECS.find(x => x[0] === r.sec)![2]} · ${r.group}` : r.group; const g = groups.find(x => x[0] === k); g ? g[1].push(r) : groups.push([k, [r]]); }
 
   const del = async (job: string) => {
-    if (confirm !== job) { setConfirm(job); return; }
-    try { await api(`/storage/volume/${job}`, { method: "DELETE" }); toast(`Deleted ${job} from Modal`); setConfirm(""); loadStorage(); }
+    if (!await ask({ title: "Delete from Modal?", body: `Every file of “${job}” in your Modal storage is removed. Download first if you need the results.`, yes: "Delete", danger: true })) return;
+    try { await api(`/storage/volume/${job}`, { method: "DELETE" }); toast(`Deleted ${job} from Modal`); loadStorage(); }
     catch (e: any) { toast(e.message, true); }
   };
   const title = (t: string, d: string) => <><div className="q">{t}</div><div className="sub" style={{ marginTop: 4, fontSize: 13 }}>{d}</div></>;
@@ -135,22 +136,14 @@ export default function SettingsPage() {
           {query ? title("Search results", `${visible.length} setting${visible.length === 1 ? "" : "s"} match “${q}”.`) : title(...heads[sec])}
 
           {!query && sec === "account" && !account && <div className="card sub" style={{ marginTop: 22, padding: 20 }}>Checking Modal…</div>}
-          {!query && sec === "account" && account && (account.signed_in
-            ? <>
-              <div className="card" style={{ marginTop: 22, padding: 20, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-                <span style={{ width: 48, height: 48, borderRadius: 12, background: "var(--flb)", color: "var(--fl)", display: "grid", placeItems: "center", fontWeight: 600, fontSize: 16 }}>{(account.workspace || "M").slice(0, 2).toUpperCase()}</span>
-                <div style={{ flex: 1, minWidth: 220 }}><div style={{ fontWeight: 600, fontSize: 15 }}>{account.workspace ?? "Modal account"}</div>
-                  <div className="sub" style={{ marginTop: 2 }}>Signed in on this computer. gpuflare never sees or stores your token; Modal keeps it.</div></div>
-                <SignIn label="Add another account" className="btn" />
-              </div>
-            </>
-            : <div className="card" style={{ marginTop: 22, padding: 32, textAlign: "center" }}>
-                <span style={{ width: 52, height: 52, borderRadius: 14, background: "var(--s2)", border: "1px solid var(--ln)", display: "inline-grid", placeItems: "center" }}><IconCloudLock size={24} color="var(--tx2)" /></span>
-                <div style={{ fontSize: 17, fontWeight: 600, marginTop: 14 }}>{account?.expired ? "Sign in again" : "Sign in to Modal"}</div>
-                <div className="sub" style={{ margin: "4px auto 18px", maxWidth: 420 }}>{account?.expired && "Your saved token was deleted or has expired. "}Opens Modal in your browser. Approve the request there and you come back signed in.</div>
-                <SignIn />
-                <div className="sub" style={{ marginTop: 14 }}>New Modal accounts include $30 of compute per month; a payment method is needed to run GPU jobs.</div>
-              </div>)}
+          {!query && sec === "account" && account && (
+            <div className="card" style={{ marginTop: 22, padding: 20, display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+              <span style={{ width: 48, height: 48, borderRadius: 12, background: "var(--flb)", color: "var(--fl)", display: "grid", placeItems: "center", fontWeight: 600, fontSize: 16 }}>{(account.workspace || "M").slice(0, 2).toUpperCase()}</span>
+              <div style={{ flex: 1, minWidth: 220 }}><div style={{ fontWeight: 600, fontSize: 15 }}>{account.workspace ?? "Modal account"}</div>
+                <div className="sub" style={{ marginTop: 2 }}>Signed in on this computer. gpuflare never sees or stores your token; Modal keeps it.</div></div>
+              <SignIn label="Add another account" className="btn" />
+            </div>
+          )}
           {!query && sec === "account" && account && account.profiles.length > 1 && <>
             <div className="grp" style={{ margin: "22px 0 8px 2px" }}>Accounts on this computer</div>
             <div className="card" style={{ padding: 0 }}>
@@ -159,12 +152,12 @@ export default function SettingsPage() {
                   <span className="rico"><IconUserCircle size={16} /></span>
                   <div style={{ minWidth: 0 }}><div className="rt">{p.name}</div>{p.workspace?.startsWith("Unknown") ? <div className="sub">{p.workspace.includes("authentication") ? "Its token was deleted or has expired" : "Could not check it just now"}</div>
                     : p.workspace && p.workspace !== p.name && <div className="sub">Workspace {p.workspace}</div>}</div>
-                  {p.active ? <span className={account.signed_in ? "ok" : "warn"}>{account.signed_in ? "In use" : "Selected"}</span> : <button className="btn" onClick={() => switchTo(p.name)}>Switch to this</button>}
+                  {p.active ? <span className="ok">In use</span> : <button className="btn" onClick={() => switchTo(p.name)}>Switch to this</button>}
                 </div>
               ))}
             </div>
           </>}
-          {!query && sec === "account" && account?.signed_in && <>
+          {!query && sec === "account" && <>
             <div className="grp" style={{ margin: "22px 0 8px 2px" }}>Signing out</div>
             <div className="card" style={{ padding: 16 }}>
               <div className="sub">Modal has no log-out command. To cut this computer off from your account:</div>
@@ -201,11 +194,10 @@ export default function SettingsPage() {
                 {vol?.jobs.map(j => (
                   <div key={j.job} className="row" style={{ gridTemplateColumns: "34px 1fr auto auto" }}>
                     <span className="rico"><IconCloud size={16} /></span>
-                    <div><div className="rt m">{j.job}</div>
+                    <div><div className="rt m">{j.job === "_kaggle" ? "Kaggle datasets (cached)" : j.job}</div>
                       <div className="sub">{bytes(j.bytes)}, {j.files} file{j.files === 1 ? "" : "s"} · {j.pulled ? <span className="ok">downloaded</span> : <span className="warn">not downloaded yet</span>}</div></div>
                     <span />
-                    <button className={"btn" + (confirm === j.job ? " dng" : "")} disabled={j.active} title={j.active ? "A run of this job is still going" : ""} onClick={() => del(j.job)}
-                      onBlur={() => setConfirm("")}>{confirm === j.job ? "Click again to delete" : "Delete from Modal"}</button>
+                    <button className="btn dng" disabled={j.active} title={j.active ? "A run of this job is still going" : ""} onClick={() => del(j.job)}>Delete from Modal</button>
                   </div>
                 ))}
               </div>

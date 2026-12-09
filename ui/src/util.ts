@@ -43,6 +43,11 @@ export function splitFrames(start: number, end: number, gpus: number, minChunk: 
   return out;
 }
 
+/** "owner/name" for a Kaggle dataset link (same forms the backend accepts), else null. */
+export const kaggleHandle = (s: string) => {
+  const m = s.trim().match(/(?:kaggle\.com\/datasets\/|^kaggle:|dataset_download\(\s*['"])([\w-]+)\/([\w.-]+)/);
+  return m ? `${m[1]}/${m[2].replace(/\.+$/, "")}` : null;
+};
 export const joinPath = (a: string, b: string) => a.replace(/[\\/]+$/, "") + "/" + b;
 export const FINAL = ["done", "failed", "cancelled", "capped"];
 export const isLive = (s: string) => s === "running" || s === "uploading";

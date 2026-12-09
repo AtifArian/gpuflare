@@ -3,7 +3,6 @@ import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconExternalLink, Icon
 import { api } from "../api";
 import { FileBrowser, Seg, useCopy } from "../components";
 import { useApp } from "../store";
-import { SignIn } from "./Welcome";
 import type { Doctor as D } from "../types";
 
 const ICON = {
@@ -28,7 +27,7 @@ export default function Doctor() {
 
   const act = async (a: NonNullable<D["checks"][number]["action"]>) => {
     if (a.kind === "copy") copy(a.value, "Command copied. Run it in a terminal.");
-    else if (a.kind === "login") { try { await api("/account/login", { method: "POST" }); toast("Finish signing in in your browser"); refreshAccount(); } catch (e: any) { toast(e.message, true); } }
+    else if (a.kind === "login") refreshAccount();       // signed out: this brings up the sign-in screen
   };
 
   let group = "";
@@ -84,7 +83,6 @@ export default function Doctor() {
             </div>
             <div className="kv"><span className="sub">Workspace</span><span className="m">{account?.workspace ?? "–"}</span><span /></div>
             <div className="kv"><span className="sub">GPU limit</span><span>Up to {settings.gpu_limit} at once</span><button className="btn" onClick={() => go("settings")}>Change</button></div>
-            {!account?.signed_in && <div style={{ marginTop: 12 }}><SignIn className="btn ink" /></div>}
             <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
               <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => window.open("https://modal.com/settings", "_blank", "noopener")}><IconExternalLink size={14} />Open Modal billing</button>
             </div>

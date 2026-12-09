@@ -16,7 +16,8 @@ export default function Prompts() {
   const copy = useCopy(toast);
   const [text, setText] = useState<Record<string, string>>({});
   useEffect(() => {
-    for (const s of SECTIONS) api<{ text: string }>(`/prompts/${s.mode}`).then(r => setText(t => ({ ...t, [s.mode]: r.text }))).catch(e => toast(e.message, true));
+    Promise.all(SECTIONS.map(s => api<{ text: string }>(`/prompts/${s.mode}`).then(r => setText(t => ({ ...t, [s.mode]: r.text })))))
+      .catch(e => toast(e.message, true));          // one popup, however many fail
   }, [toast]);
   return (
     <>

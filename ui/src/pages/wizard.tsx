@@ -5,7 +5,7 @@ import {
   IconInfoCircle, IconLoader2, IconPlayerPlay, IconStopwatch, IconUpload,
 } from "@tabler/icons-react";
 import type { EstimateTable, Job, Run, TableRow } from "../types";
-import { dur, isLive, money } from "../util";
+import { dur, isLive, money, splitFrames } from "../util";
 
 export function Callout({ kind, icon, title, children, action }: { kind?: "ok" | "warn" | "bad" | "accent"; icon?: ReactNode; title?: ReactNode; children?: ReactNode; action?: ReactNode }) {
   const Default = kind === "ok" ? IconCircleCheck : kind === "warn" || kind === "bad" ? IconAlertTriangle : IconInfoCircle;
@@ -44,10 +44,68 @@ export function GpuSplit({ ranges, wanted, minChunk }: { ranges: [number, number
   );
 }
 
-/** The benchmark that turns "–" into real times and costs. Sits above the GPU table, where the numbers are needed. */
-export function TestCard({ gpu, usdPerHour, test, testing, baseline, disabled, onRun, onStop }: {
-  gpu: string | null; usdPerHour?: number; test: Run | null; testing: boolean; baseline: string | null; disabled: boolean; onRun: () => void; onStop: () => void;
+/** How many GPUs share the render. Nothing is preselected: it decides the bill as much as the speed.
+ *  With a test measurement for the selected GPU type it also compares real times and costs. */
+export function GpuCount({ value, limit, frames, minChunk, row, onChange }: {
+  value: number; limit: number; frames: number; minChunk: number; row?: TableRow; onChange: (n: number) => void;
 }) {
+  const quick = Array.from({ length: Math.min(limit, 10) }, (_, i) => i + 1);
+  const spf = row?.s_per_frame, start = row?.startup_s;
+  const compare = spf == null || start == null ? [] : [...new Set([1, 2, 5, limit, value].filter(n => n >= 1 && n <= limit))]
+    .sort((a, b) => a - b).map(n => {
+      const used = splitFrames(1, frames, n, minChunk).length;           // a short job may not use all of them
+      const secs = start + Math.ceil(frames / used) * spf;
+      return { n, used, secs, cost: used * secs * row!.usd_per_hour / 3600 };
+    }).filter((x, i, all) => x.n === value || all.findIndex(y => y.used === x.used) === i);
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }} role="radiogroup" aria-label="How many GPUs">
+        {quick.map(n => (
+          <button key={n} type="button" role="radio" aria-checked={value === n} className={"chip num m" + (value === n ? " on" : "")} onClick={() => onChange(n)}>{n}</button>
+        ))}
+        {limit > 10 && <>
+          <span className="sub">or</span>
+          <div className="field m sm" style={{ width: 96 }}><input type="number" min={1} max={limit} placeholder="more" aria-label="Another number of GPUs"
+            value={value > 10 ? value : ""} onChange={e => onChange(Math.min(limit, Math.max(0, Math.floor(+e.target.value))))} /></div>
+        </>}
+      </div>
+
+      {compare.length > 1 && (
+        <div style={{ marginTop: 14 }}>
+          <div className="sub" style={{ marginBottom: 8 }}>On {row!.name}, from {row!.basis}. Click one to choose it.</div>
+          <div className="splitgrid">
+            {compare.map(c => (
+              <button key={c.n} type="button" className={"opt" + (c.n === value ? " on" : "")} onClick={() => onChange(c.n)}>
+                <div style={{ fontWeight: 600 }}>{c.n} GPU{c.n === 1 ? "" : "s"}</div>
+                <div className="m">{dur(c.secs)}</div>
+                <div className="sub">about {money(c.cost)}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="hint">
+        <div>
+          <div className="hinthead">Fewer GPUs (1–2) are better when</div>
+          <ul><li>the render is short: under about 10 minutes on one GPU</li><li>you are previewing or checking the look</li><li>you want the lowest cost and can wait</li></ul>
+        </div>
+        <div>
+          <div className="hinthead">More GPUs are better when</div>
+          <ul><li>the animation is long or each frame is slow</li><li>you need the result soon</li></ul>
+        </div>
+        <div className="sub why">Why: every GPU takes 1–2 minutes to start, and you pay for that on each one.{spf == null && " Run the test below to compare real times and costs."}</div>
+      </div>
+    </div>
+  );
+}
+
+/** The benchmark that turns "–" into real times and costs. Sits above the GPU table, where the numbers are needed. */
+export function TestCard({ gpu, usdPerHour, test, testing, table, disabled, onRun, onStop }: {
+  gpu: string | null; usdPerHour?: number; test: Run | null; testing: boolean; table: EstimateTable | null; disabled: boolean; onRun: () => void; onStop: () => void;
+}) {
+  const baseline = table?.baseline;
+  const adjusted = table?.adjusted ? ` Your finished renders took ${table.adjusted.toFixed(1)}× as long as their tests predicted, so test times are adjusted by that.` : "";
   const e = test?.estimate;
   const price = usdPerHour ? money(Math.max(usdPerHour * 2 / 60, 0.01)) : "a few cents";     // about 2 GPU-minutes
   const button = (label: string, primary = true) => (
@@ -72,12 +130,15 @@ export function TestCard({ gpu, usdPerHour, test, testing, baseline, disabled, o
   if (test?.state === "done" && e && !e.error) {
     return (
       <Callout kind="ok" title={<>Measured on {e.gpu}: {e.s_per_frame.toFixed(2)} s per frame, {dur(e.startup_s)} startup</>} action={button("Test again", false)}>
-        The table below now shows real times and costs. Rows marked “est.” are rough guesses scaled from this test.
+        The table below now shows times and costs. Rows marked “est.” are rough guesses scaled from this test.{adjusted}
       </Callout>
     );
   }
   if (baseline) {
-    return <Callout kind="ok" title={`Using your earlier test on ${baseline}`} action={button(gpu && gpu !== baseline ? `Test on ${gpu}` : "Test again", false)}>Times and costs below come from it. Test another GPU to replace its estimate with a measurement.</Callout>;
+    const again = button(gpu && gpu !== baseline.gpu ? `Test on ${gpu}` : "Test again", false);
+    return baseline.source === "render"
+      ? <Callout kind="ok" title={`Using your finished render of this scene on ${baseline.gpu}`} action={again}>Times and costs below come from what it really took.</Callout>
+      : <Callout kind="ok" title={`Using your earlier test on ${baseline.gpu}`} action={again}>Times and costs below come from it.{adjusted}</Callout>;
   }
   return (
     <Callout kind="accent" icon={<IconStopwatch size={22} />} title="See how long it takes and what it costs" action={button(`Run test on ${gpu ?? "a GPU"}`)}>
@@ -108,7 +169,7 @@ export function GpuTable({ table, selected, onSelect, perFrame }: { table: Estim
           <span className="rad" /><span style={{ fontWeight: selected === r.name ? 600 : 500 }}>{r.name}</span>
           <span className="sub">{r.vram_gb ? `${r.vram_gb} GB` : "–"}</span><span className="m">${r.usd_per_hour.toFixed(2)}/h</span>
           {has ? <>
-            <span className="m">{perFrame && r.s_per_frame != null ? `${r.s_per_frame.toFixed(2)}s` : `${r.rel_speed.toFixed(1)}×`}<span className="tag">{r.source === "measured" ? "measured" : r.source === "scaled" ? "est." : ""}</span></span>
+            <span className="m">{perFrame && r.s_per_frame != null ? `${r.s_per_frame.toFixed(2)}s` : `${r.rel_speed.toFixed(1)}×`}<span className="tag" title={r.basis ?? undefined}>{r.source === "measured" ? (r.basis?.startsWith("your") ? "rendered" : "measured") : r.source === "scaled" ? "est." : ""}</span></span>
             <span className="m" style={r.name === fastest ? { color: "var(--ok)" } : undefined}>{r.minutes != null ? `${r.minutes.toFixed(1)} min` : "–"}{r.name === fastest && <span className="tag" style={{ color: "var(--ok)" }}>fastest</span>}</span>
             <span className="m" style={{ textAlign: "right", color: r.name === cheapest ? "var(--ok)" : undefined }}>{r.name === cheapest && <span className="tag" style={{ color: "var(--ok)", margin: "0 6px 0 0" }}>cheapest</span>}{r.cost_low != null ? `$${r.cost_low.toFixed(2)}–${r.cost_high!.toFixed(2)}` : "–"}</span>
           </> : <span className="bar" style={{ marginRight: 12 }}><i style={{ width: `${r.rel_speed / top * 100}%`, background: selected === r.name ? "var(--fl)" : "var(--tx3)" }} /></span>}

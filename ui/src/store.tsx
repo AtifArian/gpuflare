@@ -1,16 +1,23 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { IconCheck, IconX } from "@tabler/icons-react";
 import { api, sse } from "./api";
+import { Modal } from "./components";
 import type { Account, Gpu, Job, Run, Settings, Stats } from "./types";
 import { joinPath, isLive } from "./util";
 
 export type Page = "new" | "runs" | "prompts" | "doctor" | "settings";
 interface Toast { id: number; msg: string; err?: boolean }
+/** A yes/no popup before something that can't be taken back. */
+export interface Question { title: string; body: string; yes: string; danger?: boolean }
 
+/** What the window shows. Nothing of the app is drawn until the sign-in check has answered. */
+export type Screen = "checking" | "signin" | "welcome" | "setup" | "app";
 interface Ctx {
   settings: Settings | null; saveSettings: (p: Partial<Settings>) => Promise<void>; resetSettings: () => Promise<void>;
   gpus: Gpu[]; runs: Run[]; refreshRuns: () => Promise<void>; stats: Stats | null;
   account: Account | null; refreshAccount: () => Promise<void>;
-  welcome: boolean; openWelcome: () => void; closeWelcome: (to?: Page) => void;
+  ask: (q: Question) => Promise<boolean>;
+  screen: Screen; accountError: boolean; openWelcome: () => void; closeWelcome: (to: Page) => void; openSetup: () => void; finishSetup: () => void;
   toast: (msg: string, err?: boolean) => void;
   page: Page; go: (p: Page) => void;
   selectedRun: string | null; selectRun: (id: string | null) => void;
@@ -31,8 +38,11 @@ export function Provider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [page, setPage] = useState<Page>("runs");
   const [selectedRun, selectRun] = useState<string | null>(null);
-  const [welcome, setWelcome] = useState(false);
-  const decided = useRef(false);
+  const [screen, setScreen] = useState<Screen>("checking");
+  const [accountError, setAccountError] = useState(false);
+  const [question, setQuestion] = useState<(Question & { answer: (yes: boolean) => void }) | null>(null);
+  const ask = useCallback((q: Question) => new Promise<boolean>(resolve =>
+    setQuestion({ ...q, answer: yes => { setQuestion(null); resolve(yes); } })), []);
   const [seed, setSeed] = useState<Job | null>(null);
   const seen = useRef<Record<string, string>>({});          // run id -> last seen state, to notice transitions
   const warned = useRef<Set<string>>(new Set());            // runs already warned about 80% of the cap
@@ -41,11 +51,13 @@ export function Provider({ children }: { children: ReactNode }) {
   const toast = useCallback((msg: string, err = false) => {
     const id = Date.now() + Math.random();
     setToasts(t => [...t, { id, msg, err }]);
-    setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), err ? 7000 : 4000);
+    if (!err) setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 2200);      // errors wait for "OK"
   }, []);
 
   const refreshRuns = useCallback(async () => { try { setRuns(await api<Run[]>("/runs")); } catch { /* offline: keep the last list */ } }, []);
-  const refreshAccount = useCallback(async () => { try { setAccount(await api<Account>("/account")); } catch { /* ignore */ } }, []);
+  const refreshAccount = useCallback(async () => {
+    try { setAccount(await api<Account>("/account")); setAccountError(false); } catch { setAccountError(true); }
+  }, []);
 
   const saveSettings = useCallback(async (p: Partial<Settings>) => {
     setSettings(s => (s ? { ...s, ...p } as Settings : s));          // optimistic: the page reacts at once
@@ -65,14 +77,19 @@ export function Provider({ children }: { children: ReactNode }) {
     return () => { clearInterval(a); clearInterval(b); window.removeEventListener("focus", refreshAccount); };
   }, [refreshAccount, refreshRuns, toast]);
 
-  // welcome page: only if signed out when the app opens. It then stays until closed, so the payment step is seen.
+  // Signing in to Modal is required: nothing of the app is reachable without it, at start-up or later.
+  // People who have used gpuflare before go straight back once signed in; first-timers also see the payment step.
+  // Then, once, the look-and-feel setup. Both answers are awaited first, so no screen appears only to be replaced.
   useEffect(() => {
-    if (!account || decided.current) return;
-    decided.current = true;
-    if (!account.signed_in && !sessionStorage.getItem("gf-skip-welcome")) setWelcome(true);
-  }, [account]);
-  const openWelcome = useCallback(() => setWelcome(true), []);
-  const closeWelcome = useCallback((to?: Page) => { sessionStorage.setItem("gf-skip-welcome", "1"); if (to) setPage(to); setWelcome(false); }, []);
+    if (!account || !settings) return;
+    if (!account.signed_in) {
+      if (screen === "checking" || screen === "app" || screen === "setup") setScreen(screen !== "checking" || account.expired || runs.length ? "signin" : "welcome");
+    } else if (screen === "checking" || screen === "signin") setScreen(settings.onboarded ? "app" : "setup");
+  }, [account, settings, screen, runs.length]);
+  const openWelcome = useCallback(() => setScreen("welcome"), []);
+  const closeWelcome = useCallback((to: Page) => { setPage(to); setScreen(settings?.onboarded ? "app" : "setup"); }, [settings?.onboarded]);
+  const openSetup = useCallback(() => setScreen("setup"), []);
+  const finishSetup = useCallback(() => { saveSettings({ onboarded: true }); setScreen("app"); }, [saveSettings]);
 
   // Modal's browser sign-in finishes on its own: poll until it does
   useEffect(() => {
@@ -80,6 +97,13 @@ export function Provider({ children }: { children: ReactNode }) {
     const t = setInterval(refreshAccount, 2000);
     return () => clearInterval(t);
   }, [account?.login_running, refreshAccount]);
+
+  // a sign-in started here has just succeeded
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    if (wasWaiting.current && account && !account.login_running && account.signed_in && !account.login_failed) toast("Signed in to Modal");
+    wasWaiting.current = !!account?.login_running;
+  }, [account, toast]);
 
   // appearance
   useEffect(() => {
@@ -90,8 +114,10 @@ export function Provider({ children }: { children: ReactNode }) {
     const acc = ACCENTS[settings.accent] ?? (dark ? "#ECEDEF" : "#17171A");
     r.style.setProperty("--fl", acc);
     r.style.setProperty("--flb", settings.accent === "graphite" ? (dark ? "rgba(255,255,255,.07)" : "rgba(23,23,26,.06)") : hexA(acc, dark ? .16 : .08));
-    r.style.setProperty("--fs", (13 * settings.text_scale).toFixed(1) + "px");
-  }, [settings?.theme, settings?.accent, settings?.text_scale]); // eslint-disable-line react-hooks/exhaustive-deps
+    r.style.setProperty("--fs", (14 * settings.text_scale).toFixed(1) + "px");
+    r.style.setProperty("--on-fl", settings.accent === "graphite" && dark ? "#090A10" : "#FFFFFF");
+    r.dataset.motion = settings.motion ? "on" : "off";
+  }, [settings?.theme, settings?.accent, settings?.text_scale, settings?.motion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // when a run ends: tell the user, then download it if they asked for that
   useEffect(() => {
@@ -129,14 +155,34 @@ export function Provider({ children }: { children: ReactNode }) {
   }, [runs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo<Ctx>(() => ({
-    settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, welcome, openWelcome, closeWelcome,
+    settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, ask, screen, accountError, openWelcome, closeWelcome, openSetup, finishSetup,
     page, go: setPage, selectedRun, selectRun, seed, startFrom: (j: Job) => { setSeed(j); setPage("new"); },
-  }), [settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, welcome, openWelcome, closeWelcome, page, selectedRun, seed]);
+  }), [settings, saveSettings, resetSettings, gpus, runs, refreshRuns, stats, account, refreshAccount, toast, ask, screen, accountError, openWelcome, closeWelcome, openSetup, finishSetup, page, selectedRun, seed]);
 
+  const pop = toasts[toasts.length - 1];      // one popup at a time, newest first
   return (
     <C.Provider value={value}>
       {children}
-      <div className="toasts">{toasts.map(t => <div key={t.id} className={"toast" + (t.err ? " err" : "")}>{t.msg}</div>)}</div>
+      {pop && (
+        <div className={"popwrap" + (pop.err ? " block" : "")} role={pop.err ? "alertdialog" : "status"}>
+          <div className={"pop" + (pop.err ? " err" : "")} key={pop.id}>
+            <span className="popico">{pop.err ? <IconX size={30} /> : <IconCheck size={30} />}</span>
+            <div>{pop.msg}</div>
+            {pop.err && <button className="btn ink lg" autoFocus onClick={() => setToasts(t => t.filter(x => x.id !== pop.id))}>OK</button>}
+          </div>
+        </div>
+      )}
+      {question && (
+        <Modal title={question.title} small onClose={() => question.answer(false)}>
+          <div className="dialog">
+            <div>{question.body}</div>
+            <div className="actions">
+              <button className="btn lg" onClick={() => question.answer(false)}>Cancel</button>
+              <button className={"btn ink lg" + (question.danger ? " dng" : "")} autoFocus onClick={() => question.answer(true)}>{question.yes}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </C.Provider>
   );
 }
