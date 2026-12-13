@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gpuflare"
-version = "0.1.0"
+version = "0.1.1"
 description = "Run Blender renders and GPU scripts on Modal cloud GPUs, without being a cloud expert."
 readme = "README.md"
 license = "MIT"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-14)
+
+- Fixed: a newer file with the same name and size as one you already had was not downloaded, for example a retrained `model.pt`.
+- Changed: `gpuflare pull` saves each job into its own folder (`FOLDER/JOB/results`), like the dashboard. Without a folder it uses `gpuflare-out` in your user folder, so the first pull after upgrading downloads again.
+- Changed: the README now covers a first run and troubleshooting, and shows the dashboard.
+
 ## 0.1.0 (2026-12-14)
 
 First release.

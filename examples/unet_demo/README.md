@@ -25,7 +25,7 @@ entry = "unet_shapes.ipynb"
 
 What comes back: `model.pt`, `best_model.pt`, `history.csv` and `predictions.png`.
 
-To train from the beginning again, delete the job under **Settings > Storage**. Otherwise it carries on from the finished checkpoint and has nothing left to do. Before downloading the new results, move or delete the old ones: a new `model.pt` is the same size as the old one, and downloads skip files that look the same.
+To train from the beginning again, delete the job under **Settings > Storage**. Otherwise it carries on from the finished checkpoint and has nothing left to do.
 
 ## A real run
 

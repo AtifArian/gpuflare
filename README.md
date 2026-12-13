@@ -102,9 +102,7 @@ It can:
 - show live logs and cost so far, stop a run, and repeat it
 - download the results you choose, and join frames into a video
 
-It only listens on your own computer (`127.0.0.1`), behind a random token in the address. Settings and run history are kept in `.gpuflare` in your user folder. Downloads go to `gpuflare-out/JOB` there unless you choose another folder.
-
-> **Before downloading a newer run of the same job**, move or delete the old files. Downloads skip anything with the same name and size, even if its contents differ, and a retrained `model.pt` is exactly the same size as the old one.
+It only listens on your own computer (`127.0.0.1`), behind a random token in the address. Settings and run history are kept in `.gpuflare` in your user folder. Downloads go to `gpuflare-out/JOB` there unless you choose another folder. Downloading again fetches only what is new or has changed.
 
 ## The command line
 
@@ -116,12 +114,12 @@ gpuflare runs           # your runs and their IDs
 gpuflare status         # progress and approximate GPU cost so far
 gpuflare logs           # stream the log
 gpuflare cancel         # stop the run
-gpuflare pull FOLDER    # download the results (renders: offers to join a video)
+gpuflare pull           # download the results (renders: offers to join a video)
 ```
 
 Runs keep going in the cloud if you close your laptop. `status`, `logs`, `cancel` and `pull` act on your latest run; add `--run ID` for an earlier one.
 
-`pull` saves into `FOLDER/results`, or a `frames` folder for renders. **Give each job its own folder**, and note the warning above about files that are already there.
+`pull` saves into `gpuflare-out/JOB` in your user folder, or into `FOLDER/JOB` if you name one (`gpuflare pull FOLDER`). Downloading again fetches only what is new or has changed.
 
 `check` and `run` read `job.toml` unless you name another file. You can edit it by hand:
 
@@ -205,7 +203,7 @@ It was run from the dashboard on a **T4** with a **$0.50** cap. A public Kaggle 
 | Rendered frames have pink materials | Pack your textures in Blender and save |
 | `ModuleNotFoundError` in the log | Add a `requirements.txt` listing every package your code needs |
 | "ffmpeg not found" | Install ffmpeg (see above) |
-| A downloaded file is the old one | Move or delete the old copy, then download again |
+| A downloaded file is an older version | Update with `pipx upgrade gpuflare` (fixed in 0.1.1), then download again |
 | Training starts from an old checkpoint | Delete the job under Settings > Storage, or `modal volume rm -r gpuflare-files JOB` |
 
 Anything else: run `gpuflare doctor`, read `gpuflare logs`, and [open an issue](https://github.com/AtifArian/gpuflare/issues). Don't paste tokens into it.
@@ -229,7 +227,6 @@ These `modal` commands come with Modal's own tool (`pipx install modal`). Neithe
 
 - Scripts and notebooks run on one GPU.
 - A job can run for at most 24 hours, and is not restarted automatically after that.
-- Downloads skip files with the same name and size as ones already there, and `pull` does not make a folder per job (see above).
 - The dashboard runs on your computer. There is no hosted website and no desktop app.
 - Kaggle: public dataset links work; competition data and private datasets you have to download yourself.
 - Real runs have been made from Windows. On macOS and Linux only the automated tests have run so far.
