@@ -8,18 +8,22 @@ version = "0.1.0"
 description = "Run Blender renders and GPU scripts on Modal cloud GPUs, without being a cloud expert."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
-dependencies = ["modal>=1.0", "typer>=0.12", "questionary>=2.0", "zstandard>=0.22", "tomli>=2; python_version<'3.11'"]
+dependencies = ["modal>=1.0", "typer>=0.12", "questionary>=2.0", "zstandard>=0.22", "tomli>=2; python_version<'3.11'",
+  "fastapi>=0.110", "uvicorn>=0.29"]
 
 [project.urls]
 Homepage = "https://github.com/AtifArian/gpuflare"
 
 [project.optional-dependencies]
-ui = ["fastapi>=0.110", "uvicorn>=0.29"]
-dev = ["pytest", "httpx", "fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["pytest", "httpx"]
 
 [project.scripts]
 gpuflare = "gpuflare.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gpuflare"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE", "/THIRD_PARTY_NOTICES.md", "/pyproject.toml"]

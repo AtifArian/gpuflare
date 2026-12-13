@@ -2,7 +2,7 @@
 
 Use [Modal](https://modal.com) cloud GPUs from your own computer. Install, log in once, run. No cloud expertise needed.
 
-> **Status: early (v0.1).** Blender rendering and "run my script on a GPU" are working and tested on Modal. There is a command line and a local dashboard (`gpuflare ui`, needs the `ui` extra); a desktop app is planned.
+> **Status: early (v0.1).** Blender rendering and "run my script on a GPU" are working and tested on Modal. There is a command line, and a dashboard that runs on your computer and opens in your browser (`gpuflare ui`).
 
 ## It is all plain Modal
 
@@ -10,7 +10,7 @@ gpuflare is a front end for Modal. **Anything you can do here, you can already d
 
 | In gpuflare | With Modal directly |
 |---|---|
-| Sign in | `modal setup` |
+| Sign in (`gpuflare login`) | `modal setup` |
 | Switch account | `modal profile activate NAME` |
 | Render or run a script | write a Python file with Modal's SDK, then `modal run` |
 | Runs, logs, stop | `modal app list`, `modal app logs APP_ID`, `modal app stop APP_ID` |
@@ -18,6 +18,8 @@ gpuflare is a front end for Modal. **Anything you can do here, you can already d
 | Join a video in the cloud (optional) | your own CPU function that runs ffmpeg |
 | Delete stored files | `modal volume rm -r gpuflare-files JOB` |
 | Prices and spending | `modal billing rates`, `modal billing summary` |
+
+The `modal` commands in that table come with Modal's own tool (`pipx install modal`).
 
 There is no log-out in either: Modal has no such command. Delete this computer's token at [modal.com/settings/tokens](https://modal.com/settings/tokens).
 
@@ -53,15 +55,33 @@ Python 3.10+ is required.
 
 ```powershell
 pipx install gpuflare
-modal setup
+gpuflare login
 gpuflare doctor
 ```
 
-`modal setup` logs you in to your own Modal account in the browser (create a free account at [modal.com](https://modal.com) first). gpuflare never reads, copies or stores your token. `gpuflare doctor` checks everything is ready and tells you the next step if not.
+`gpuflare login` runs Modal's own sign-in, which logs you in to your own Modal account in the browser (create a free account at [modal.com](https://modal.com) first). gpuflare never reads, copies or stores your token. `gpuflare doctor` checks everything is ready and tells you the next step if not.
 
 **About the free credit:** Modal's free Starter plan includes **$30 of compute per month**. You need to **add a payment method (card) to your Modal workspace** to run GPU jobs; usage beyond the free $30 is billed per second. `gpuflare doctor` reminds you of this. Add a spending limit in your Modal workspace settings before your first big run.
 
-## Use it
+## Use it in your browser
+
+```powershell
+gpuflare ui
+```
+
+The first time, it asks how you want it to look. Then pick a job, a file and a GPU, and press launch. The dashboard can:
+
+- check your `.blend` or script before anything is uploaded, and say what it will send and install
+- take a public Kaggle dataset link as the data, with no Kaggle account
+- run a short test render and estimate time and cost from it
+- show live logs and cost so far, stop a run, and repeat it
+- download the results you choose, and join frames into a video
+
+It only listens on your own computer (`127.0.0.1`), behind a random token in the address.
+
+Settings and run history are kept in `.gpuflare` in your user folder, and downloads go to `gpuflare-out` there unless you choose another folder.
+
+## Or use the command line
 
 ```powershell
 gpuflare new            # wizard: what do you want to do, which files, which GPU, how many
@@ -99,16 +119,20 @@ frame_end = 1392
 ### Running a Kaggle notebook or any script
 Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. Often you can skip that step: a Kaggle notebook given its dataset link finds the data at `/kaggle/input/<name>`, and files it saves come back as results. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/kaggle_demo).
 
+To try a training run, use [examples/unet_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/unet_demo): a small U-Net that does segmentation and classification on made-up shapes. It needs no dataset, saves a checkpoint after every epoch, carries on from it when run again, and saves the model. About 10 minutes on a T4.
+
+Checkpoints live with the job, which is named after your file (two different files with the same name are kept apart). Running the same file again continues from them; to start over, delete the job under Settings > Storage.
+
 ## Cost and safety
 - Every job has a `max_cost` (default $5). It becomes a time limit enforced by Modal on each container, so a runaway job is stopped even if your PC goes to sleep. It is an approximate cap, not an exact bill: retries can overshoot it.
 - `gpuflare status` shows an approximate GPU-only cost so far. It uses the rates in `src/gpuflare/prices.toml` (copied from [modal.com/pricing](https://modal.com/pricing) on 2026-12-06; Modal can change them). CPU and memory are billed separately by Modal and are not included.
-- There is no cost estimate before running yet.
+- The dashboard estimates a render's time and cost after a short test render, or from an earlier run of the same scene. Scripts show their spend cap until they have run once.
 - Also set a spending limit in your Modal workspace settings.
 - Modal's free Starter plan allows 10 GPUs at once; more chunks than that simply queue.
 
 ## Known limits (v0.1)
 - Script mode runs one GPU container per job.
-- No dashboard or desktop app yet.
+- The dashboard runs on your computer. There is no hosted website and no desktop app.
 - Kaggle: public dataset links work as the data source; competition data and private datasets must be downloaded by you.
 - Windows is tested first; macOS and Linux should work but are untested.
 
