@@ -18,10 +18,12 @@ RUN = {"mode": "blender", "job": "hw", "volume": "v"}
 class FakeVolume:
     def __init__(self, files, together=1):
         self.files, self.fetched, self.fail = files, [], None
+        self.mtimes = {}                                         # when each file was written to the volume
         self.meet = threading.Barrier(together, timeout=5)       # only passes if `together` downloads overlap
 
     def listdir(self, sub, recursive=False):
-        return [SimpleNamespace(path=f"{sub}/{n}", size=len(b), type=1) for n, b in self.files.items()]
+        return [SimpleNamespace(path=f"{sub}/{n}", size=len(b), type=1, mtime=self.mtimes.get(n, 1_000_000))
+                for n, b in self.files.items()]
 
     def read_file_into_fileobj(self, path, f):
         name = path.rsplit("/", 1)[1]

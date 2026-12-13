@@ -414,16 +414,20 @@ def run_files(run: dict, dest: str | Path | None = None) -> dict:
     files = []
     for e in entries:
         rel = Path(e.path).relative_to(sub)
-        files.append({"path": rel.as_posix(), "size": e.size, "local": bool(root) and _have(root / rel, e.size)})
+        files.append({"path": rel.as_posix(), "size": e.size, "local": bool(root) and _have(root / rel, e.size, e.mtime)})
     return {"count": len(files), "bytes": sum(e.size for e in entries), "folder": str(root) if root else None,
             "files": files}
 
 
-def _have(path: Path, size: int) -> bool:
+def _have(path: Path, size: int, mtime: int) -> bool:
+    """Is this volume file already on this computer? Size alone is not enough: a retrained model.pt is exactly as big
+    as the old one. _download stamps each copy with the volume's time, so a later write to the volume shows as newer.
+    (Copies made by 0.1.0 carry their download time, which is later still, so they are not fetched again.)"""
     try:
-        return path.stat().st_size == size
+        st = path.stat()
     except OSError:
         return False
+    return st.st_size == size and st.st_mtime >= mtime - 2      # FAT32 keeps times to 2 seconds only
 
 
 def cancel(run: dict) -> str:
@@ -483,7 +487,7 @@ def _pull_sub(run: dict) -> str:
 def pull(run: dict, dest: str | Path, progress: Callable[[int, int, int, int], None] | None = None,
          only: list[str] | None = None, on_file: Callable[[str], None] | None = None) -> dict:
     """Download results into dest/<frames|results>/. progress(files_done, files_total, bytes_done, bytes_total).
-    Files already present with the right size are skipped, so an interrupted pull resumes.
+    Files already present and unchanged (see _have) are skipped, so an interrupted pull resumes.
     only: download just these paths (as run_files names them). on_file(path) is told about each one that lands.
     Several files are fetched at once: one at a time spends most of its time waiting for the next request."""
     sub = _pull_sub(run)
@@ -514,14 +518,14 @@ def pull(run: dict, dest: str | Path, progress: Callable[[int, int, int, int], N
         out = root / Path(e.path).relative_to(sub)
         out.parent.mkdir(parents=True, exist_ok=True)
         try:
-            _download(vol, e.path, out)
+            _download(vol, e.path, out, e.mtime)
         except Exception as err:
             raise GpuflareError("pull_failed", f"Download failed at {out.name}: {err}") from err
         return e
 
     missing = []
     for e in entries:                       # count what is already here first, then fetch the rest
-        if _have(root / Path(e.path).relative_to(sub), e.size):
+        if _have(root / Path(e.path).relative_to(sub), e.size, e.mtime):
             landed(e)
         else:
             missing.append(e)
@@ -534,7 +538,7 @@ def pull(run: dict, dest: str | Path, progress: Callable[[int, int, int, int], N
     return {"dest": str(root), "files": files_done, "bytes": bytes_done}
 
 
-def _download(vol, remote_path: str, out: Path) -> None:
+def _download(vol, remote_path: str, out: Path, mtime: int | None = None) -> None:
     """One volume file to disk. A half-written file never gets the real name."""
     tmp = out.with_name(out.name + ".part")
     try:
@@ -544,6 +548,11 @@ def _download(vol, remote_path: str, out: Path) -> None:
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
+    if mtime:
+        try:
+            os.utime(out, (mtime, mtime))
+        except OSError:
+            pass                        # the file is complete; at worst it is downloaded again next time
 
 
 def start_cloud_join(run: dict, fps: int) -> str:

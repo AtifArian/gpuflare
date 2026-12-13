@@ -192,11 +192,14 @@ def cancel(run_id: str = RUN):
 
 
 @app.command()
-def pull(dest: str = typer.Argument("gpuflare-out"), run_id: str = RUN):
+def pull(dest: str = typer.Argument("", help="Folder to save into (default: gpuflare-out in your user folder). "
+                                             "Each job gets its own folder inside it."), run_id: str = RUN):
     """Download results; for renders, optionally join frames into a video LOCALLY."""
     _need_modal()
     from . import engine, join
     r = state.get(run_id)
+    # one folder per job, as in the dashboard, so two jobs' model.pt or frames never meet
+    folder = Path(dest or state.under_home("gpuflare-out")).expanduser().resolve() / r["job"]
     last = []
 
     def show(done, total, bytes_done, bytes_total):
@@ -204,12 +207,12 @@ def pull(dest: str = typer.Argument("gpuflare-out"), run_id: str = RUN):
             typer.echo(f"  {done}/{total} files ({bytes_done / 1e6:.0f}/{bytes_total / 1e6:.0f} MB)")
             last[:] = [done]
 
-    res = engine.pull(r, dest, progress=show)
+    res = engine.pull(r, folder, progress=show)
     state.update(r["id"], pulled_to=res["dest"])
     typer.echo(f"Downloaded {res['files']} file(s) to {res['dest']}")
     if r["mode"] == "blender" and typer.confirm("Join frames into an mp4 on this PC (uses your CPU, no cloud cost)?", default=False):
         try:
-            out = join.join_local(res["dest"], r["start"], r["fps"], Path(dest) / (r["job"] + ".mp4"),
+            out = join.join_local(res["dest"], r["start"], r["fps"], folder / (r["job"] + ".mp4"),
                                   r.get("end"), r["state"] == "done")
         except RuntimeError as e:
             typer.echo(str(e)); raise typer.Exit(1)
