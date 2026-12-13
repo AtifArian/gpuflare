@@ -119,9 +119,50 @@ frame_end = 1392
 ### Running a Kaggle notebook or any script
 Run `gpuflare prompt script` and paste the printed prompt, with your code, into ChatGPT or Claude. It adapts the code to read from `/data`, write to `/results`, checkpoint to `/ckpt`, and drop notebook-only lines. Then run it with gpuflare. Often you can skip that step: a Kaggle notebook given its dataset link finds the data at `/kaggle/input/<name>`, and files it saves come back as results. `.ipynb` files are converted automatically: `%magic` and `!shell` lines are commented out with a note, timing cells like `%%time` keep their code, and your script is syntax-checked on your PC before anything is uploaded. A complete example (notebook, data folder, `requirements.txt`) is in [examples/kaggle_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/kaggle_demo).
 
-To try a training run, use [examples/unet_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/unet_demo): a small U-Net that does segmentation and classification on made-up shapes. It needs no dataset, saves a checkpoint after every epoch, carries on from it when run again, and saves the model. About 10 minutes on a T4.
+To try a training run, use [examples/unet_demo](https://github.com/AtifArian/gpuflare/tree/main/examples/unet_demo): a small U-Net that does segmentation and classification on made-up shapes. It needs no dataset, saves a checkpoint after every epoch, carries on from it when run again, and saves the model. About 12 minutes on a T4.
 
 Checkpoints live with the job, which is named after your file (two different files with the same name are kept apart). Running the same file again continues from them; to start over, delete the job under Settings > Storage.
+
+### A real run: a Kaggle notebook on a T4
+
+[examples/unet_demo/unet_shapes.ipynb](https://github.com/AtifArian/gpuflare/blob/main/examples/unet_demo/unet_shapes.ipynb) is a small U-Net (467,620 parameters) that does two jobs on noisy pictures: marks which pixels belong to a shape, and says whether it is a circle, a square or a triangle. It trained for 30 epochs on 20,000 pictures of 64x64 that the notebook draws itself. These are easy, made-up pictures, so the high scores show that the pipeline works, not that the model is special.
+
+![Six test pictures with their true masks, and the model's masks and labels](https://raw.githubusercontent.com/AtifArian/gpuflare/main/docs/img/unet-predictions.png)
+
+| Result | |
+|---|---|
+| Mask overlap (IoU) on 2,000 unseen pictures | 0.994 |
+| Shape named correctly | 99.95% |
+| Time | 3 min 30 s until it was stopped, then 10 min 30 s after Repeat |
+| GPU cost | about $0.13 (GPU time only, approximate) |
+| Files that came back | `model.pt`, `best_model.pt`, `history.csv`, `predictions.png` |
+
+| Epoch | Loss | IoU | Accuracy | |
+|---|---|---|---|---|
+| 1 | 0.2078 | 0.973 | 0.999 | |
+| 4 | 0.0077 | 0.985 | 1.000 | stopped here |
+| 5 | 0.0071 | 0.984 | 0.995 | resumed from the checkpoint |
+| 6 | 0.0088 | 0.984 | 0.580 | a one-epoch dip, gone two epochs later |
+| 30 | 0.0014 | 0.994 | 0.9995 | |
+
+**How it was done**, all in the dashboard (`gpuflare ui`):
+
+1. New job > **Kaggle notebook**, priority **Lowest cost**.
+2. Picked the notebook. gpuflare converted it to a script, sent only the code, and listed the packages it would install (`matplotlib`, `numpy`, `torch`).
+3. Pasted a public dataset link, `https://www.kaggle.com/datasets/uciml/iris`, to try the Kaggle download. It was fetched on a CPU container and appeared under `/kaggle/input/iris`. The notebook only lists those files; it trains on its own pictures.
+4. Chose a **T4** and a spend cap of **$0.50**, then launched and watched the log.
+5. Pressed **Stop** after four epochs, then **Repeat run**. It loaded `/ckpt/last.pt` and carried on at epoch 5.
+6. Downloaded the four result files.
+
+The same job as a `job.toml` for the command line:
+
+```toml
+mode = "script"
+gpu = "T4"
+max_cost = 0.5
+entry = "examples/unet_demo/unet_shapes.ipynb"
+data = "https://www.kaggle.com/datasets/uciml/iris"
+```
 
 ## Cost and safety
 - Every job has a `max_cost` (default $5). It becomes a time limit enforced by Modal on each container, so a runaway job is stopped even if your PC goes to sleep. It is an approximate cap, not an exact bill: retries can overshoot it.
@@ -134,7 +175,7 @@ Checkpoints live with the job, which is named after your file (two different fil
 - Script mode runs one GPU container per job.
 - The dashboard runs on your computer. There is no hosted website and no desktop app.
 - Kaggle: public dataset links work as the data source; competition data and private datasets must be downloaded by you.
-- Windows is tested first; macOS and Linux should work but are untested.
+- Real runs have been made from Windows. On macOS and Linux only the automated tests have run so far.
 
 ## Development
 ```powershell
