@@ -292,7 +292,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
 
     @api.get("/runs/{run_id}/files")
     def run_files(run_id: str, dest: str = ""):
-        res = engine.run_files(state.get(run_id), dest or None)
+        res = engine.run_files(state.get(run_id), state.under_home(dest) if dest else None)
         return {**res, "pulling": pulls.get(run_id, {}).get("state") == "running"}
 
     @api.post("/runs/{run_id}/open-folder")
@@ -402,7 +402,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
             return {"pull_id": cur["id"]}
         ps = {"id": uuid.uuid4().hex[:8], "state": "running", "progress": None, "done": [], "dest": None, "error": None}
         pulls[run_id] = ps
-        pool.submit(_pull_worker, run, body.dest, body.files, ps)
+        pool.submit(_pull_worker, run, state.under_home(body.dest), body.files, ps)
         return {"pull_id": ps["id"]}
 
     @api.get("/runs/{run_id}/pull/events")
@@ -476,7 +476,7 @@ def create_app(token: str, allow_origins: list[str], engine=None, on_startup: Ca
             raise GpuflareError("invalid_job", "fps must be between 1 and 240.")
         if not dest:
             raise GpuflareError("invalid_job", "Choose a download folder for the video.")
-        folder = Path(dest).expanduser()
+        folder = Path(state.under_home(dest))
 
         with joining_lock:
             if run_id in joining:

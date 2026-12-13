@@ -88,7 +88,7 @@ export default function SettingsPage() {
         ctl: <button className="btn" disabled={!cache?.files} onClick={async () => { setCache(await api("/storage/cache/clear", { method: "POST" })); toast("Preview cache cleared"); }}>Clear</button> },
       { sec: "storage", group: "This computer", icon: IconHistory, title: "Keep run history", desc: "Older runs are hidden from the list, not deleted from disk",
         ctl: <Seg value={s.history_days} options={[["30", "30 days"], ["90", "90 days"], ["all", "Forever"]]} onChange={set("history_days")} /> },
-      { sec: "updates", group: "Version", icon: IconFlame, title: `gpuflare ${about?.version ?? ""}`, desc: "Until the desktop installer exists, update with pipx. gpuflare never updates itself.",
+      { sec: "updates", group: "Version", icon: IconFlame, title: `gpuflare ${about?.version ?? ""}`, desc: "Update with pipx. gpuflare never updates itself.",
         ctl: <button className="btn" onClick={() => copy("pipx upgrade gpuflare", "Command copied")}>Copy update command</button> },
       { sec: "adv", group: "Startup", icon: IconPower, title: "Start gpuflare when the computer starts", desc: "Desktop app only", ctl: <span className="sub muted">Desktop app only</span> },
       { sec: "adv", group: "Startup", icon: IconLayoutBottombar, title: "Keep running in the tray during runs", desc: "Desktop app only. Runs always continue in the cloud when the window is closed.", ctl: <span className="sub muted">Desktop app only</span> },
@@ -214,7 +214,7 @@ export default function SettingsPage() {
               ))}
             </div>
           )}
-          {!query && sec === "keys" && <div className="sub muted" style={{ marginTop: 8 }}>Some browsers reserve Ctrl N and Ctrl O. They work in the desktop app.</div>}
+          {!query && sec === "keys" && <div className="sub muted" style={{ marginTop: 8 }}>Some browsers keep Ctrl N and Ctrl O for themselves.</div>}
           {!query && sec === "updates" && <div className="sub muted" style={{ marginTop: 8 }}>Python {about?.python} on {about?.platform}. <IconRefresh size={11} style={{ verticalAlign: -1 }} /> The Doctor page checks whether the Modal client has an update.</div>}
           {query && !visible.length && <div className="sub" style={{ marginTop: 22 }}>No settings match. Try another word.</div>}
           <div style={{ height: 24 }} />

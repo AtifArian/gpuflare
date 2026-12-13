@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 
+from . import state
 from .errors import GpuflareError
 
 DEFAULTS: dict = {
@@ -34,7 +35,7 @@ _RANGES = {"text_scale": (0.9, 1.2), "default_cap": (0.05, 10000.0), "hold_over"
 
 
 def _file() -> Path:
-    return Path(os.environ.get("GPUFLARE_HOME", ".gpuflare")) / "settings.json"
+    return state.home() / "settings.json"
 
 
 def _merge(base: dict, patch: dict) -> dict:

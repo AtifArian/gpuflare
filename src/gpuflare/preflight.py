@@ -77,7 +77,7 @@ def _run_blender(blend_file: str | Path) -> dict | None:
     if not exe:
         return None
     try:
-        r = subprocess.run([exe, "-b", str(blend_file), "--python-expr", _BPY_INFO],
+        r = subprocess.run([exe, "--disable-autoexec", "-b", str(blend_file), "--python-expr", _BPY_INFO],
                            capture_output=True, text=True, errors="replace", timeout=180)
     except (OSError, subprocess.TimeoutExpired):
         return None

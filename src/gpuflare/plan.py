@@ -1,9 +1,11 @@
 """Pure planning helpers (no Modal import): prices, containers, spend cap."""
 from __future__ import annotations
 
+import hashlib
+import os
 from pathlib import Path
 
-from . import blend, chunks
+from . import blend, chunks, state
 from .job import Job
 
 try:
@@ -25,7 +27,16 @@ def rate(gpu: str) -> float:
 
 
 def job_name(job: Job) -> str:
-    return "".join(c if c.isalnum() or c in "-_" else "-" for c in Path(job.entry).stem)
+    """The job's folder on the volume, from the file name. It holds checkpoints and results, so a second project
+    whose file has the same name (two train.ipynb) gets its own."""
+    def where(entry) -> str:
+        return os.path.normcase(os.path.abspath(entry))
+    name = "".join(c if c.isalnum() or c in "-_" else "-" for c in Path(job.entry).stem)
+    for r in reversed(state.list_runs()):            # oldest first
+        entry = (r.get("spec") or {}).get("entry")
+        if r.get("job") == name and entry:           # the first one to use a name keeps it
+            return name if where(entry) == where(job.entry) else f"{name}-{hashlib.sha1(where(job.entry).encode()).hexdigest()[:6]}"
+    return name
 
 
 def blender_url(job: Job) -> str:

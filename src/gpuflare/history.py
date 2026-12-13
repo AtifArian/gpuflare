@@ -15,7 +15,7 @@ _MAX = 500
 
 
 def _file() -> Path:
-    return Path(os.environ.get("GPUFLARE_HOME", ".gpuflare")) / "history.json"
+    return state.home() / "history.json"
 
 
 def scene_key(entry: str | Path) -> str:

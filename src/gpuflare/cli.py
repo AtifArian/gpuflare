@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -37,6 +38,14 @@ def main():
 
 
 @app.command()
+def login():
+    """Sign in to Modal in your browser (the same as `modal setup`)."""
+    import subprocess
+    raise typer.Exit(subprocess.run([sys.executable, "-m", "modal", "setup"],
+                                    env={**os.environ, "PYTHONIOENCODING": "utf-8"}).returncode)
+
+
+@app.command()
 def doctor():
     """Check that Modal is set up."""
     ok_all = True
@@ -51,7 +60,7 @@ def doctor():
 @app.command()
 def serve(port: int = typer.Option(0, help="0 = pick a free port"),
           allow_origin: list[str] = typer.Option(None, "--allow-origin", help="Extra allowed browser origin (repeatable)")):
-    """Run the local API (needs `pip install "gpuflare[ui]"`). Token: environment variable GPUFLARE_TOKEN."""
+    """Run the local API. Token: environment variable GPUFLARE_TOKEN."""
     from .server import serve as _serve
     _serve(port=port, allow_origins=allow_origin or [])
 
@@ -59,7 +68,7 @@ def serve(port: int = typer.Option(0, help="0 = pick a free port"),
 @app.command()
 def ui(port: int = typer.Option(0, help="0 = pick a free port"),
        no_browser: bool = typer.Option(False, "--no-browser", help="Print the URL instead of opening the browser")):
-    """Open the local dashboard in your browser (needs `pip install "gpuflare[ui]"`)."""
+    """Open the local dashboard in your browser."""
     from .server import serve as _serve            # no sign-in check here: the dashboard is where you sign in
     _serve(port=port, ui=True, open_browser=not no_browser)
 

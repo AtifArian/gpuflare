@@ -14,8 +14,23 @@ FINAL = ("done", "failed", "cancelled", "capped")
 LOCK = threading.RLock()  # the API's worker threads and request threads share runs.json; hold this for read-modify-write
 
 
+def home() -> Path:
+    """Where runs, settings and history live: one place per user, whichever folder gpuflare is started from.
+    A .gpuflare folder already sitting here (how early builds worked) still wins."""
+    if env := os.environ.get("GPUFLARE_HOME"):
+        return Path(env)
+    local = Path(".gpuflare")
+    return local if local.is_dir() else Path.home() / ".gpuflare"
+
+
+def under_home(folder: str) -> str:
+    """A download folder given as a bare name sits next to home(), not wherever the server happened to start."""
+    path = Path(folder).expanduser()
+    return str(path if path.is_absolute() else home().parent / path)
+
+
 def _file() -> Path:
-    return Path(os.environ.get("GPUFLARE_HOME", ".gpuflare")) / "runs.json"
+    return home() / "runs.json"
 
 
 def _all() -> list[dict]:

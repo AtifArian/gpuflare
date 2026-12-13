@@ -12,9 +12,11 @@ from pathlib import Path
 
 import modal
 
-from . import __version__
+from . import __version__, state
 
-UPDATE_COMMAND = "python -m pip install -U modal"
+# pipx keeps gpuflare in its own environment, where a plain pip install would not reach
+UPDATE_COMMAND = ("pipx runpip gpuflare install -U modal" if (Path(sys.prefix) / "pipx_metadata.json").is_file()
+                  else "python -m pip install -U modal")
 
 
 def _config_stamp() -> tuple[int, int] | None:
@@ -60,7 +62,7 @@ def check(online: bool = True) -> list[tuple[bool, str]]:
     """Quick setup check used by the CLI."""
     res = []
     has = has_token()
-    res.append((has, "Modal token found" if has else "No Modal token. Run: modal setup"))
+    res.append((has, "Modal token found" if has else "No Modal token. Run: gpuflare login"))
     if has and online:
         try:
             modal.Volume.from_name("gpuflare-files", create_if_missing=True, version=2).hydrate()
@@ -121,7 +123,7 @@ def report(output_folder: str = "") -> dict:
         except Exception as e:
             items.append(_item("Modal", "reach", "Modal reachable", f"Modal call failed: {e}", "fail"))
     # --- this computer
-    target = Path(output_folder or "gpuflare-out").expanduser().resolve()
+    target = Path(state.under_home(output_folder or "gpuflare-out")).resolve()
     probe = target
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent

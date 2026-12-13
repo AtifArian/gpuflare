@@ -28,7 +28,7 @@ export function SignIn({ label = "Sign in with Modal", className = "btn ink lg" 
           </div>
         </Modal>
       )}
-      {account?.login_failed && <div className="sub warn" style={{ marginTop: 10 }}>Sign-in did not finish. Try again, or run <span className="m">modal setup</span> in a terminal.</div>}
+      {account?.login_failed && <div className="sub warn" style={{ marginTop: 10 }}>Sign-in did not finish. Try again, or run <span className="m">gpuflare login</span> in a terminal.</div>}
     </>
   );
 }
@@ -75,7 +75,7 @@ export default function Welcome() {
             <div className="sub" style={{ marginBottom: 14 }}>Modal is the cloud that runs your GPUs.{!returning && <> No account yet? <a href="https://modal.com" target="_blank" rel="noreferrer">Create a free one</a> first.</>}</div>
             <SignIn />
             <div className="sub muted" style={{ marginTop: 12 }}>
-              Or run <span className="m">modal setup</span> in a terminal <button className="linkbtn" onClick={() => copy("modal setup", "Command copied")}>Copy</button>
+              Or run <span className="m">gpuflare login</span> in a terminal <button className="linkbtn" onClick={() => copy("gpuflare login", "Command copied")}>Copy</button>
             </div>
             {others.map(p => <button key={p.name} className="btn" style={{ marginTop: 8, marginRight: 8 }} onClick={() => switchTo(p.name)}><IconUserCircle size={16} />Use {p.name}</button>)}
           </>}

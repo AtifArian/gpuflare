@@ -14,7 +14,7 @@ type Pri = "cost" | "balanced" | "fast";
 const TYPES: Record<JobType, { n: string; icon: typeof IconBox; d: string; steps: string[] }> = {
   blender: { n: "Blender render", icon: IconBox, d: "Render animation frames from a .blend file, split across GPUs.", steps: ["Job type", "Scene", "Frames", "Compute", "Review"] },
   py: { n: "Python script", icon: IconBrandPython, d: "Run a .py file with its requirements.txt on a GPU.", steps: ["Job type", "Script", "Inputs", "Compute", "Review"] },
-  kaggle: { n: "Kaggle notebook", icon: IconNotebook, d: "Run an .ipynb notebook. Datasets come from a folder on this computer.", steps: ["Job type", "Notebook", "Inputs", "Compute", "Review"] },
+  kaggle: { n: "Kaggle notebook", icon: IconNotebook, d: "Run an .ipynb notebook. Data can be a Kaggle link or a folder.", steps: ["Job type", "Notebook", "Inputs", "Compute", "Review"] },
 };
 const PRI: Record<Pri, { n: string; icon: typeof IconCoin; d: string }> = {
   cost: { n: "Lowest cost", icon: IconCoin, d: "Cheapest GPU for this job" },

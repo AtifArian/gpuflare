@@ -53,7 +53,7 @@ export function Modal({ title, onClose, children, small, keepOpen }: { title: st
     </div>, document.body);
 }
 
-/** Browse this computer's files through the local API (works in a browser as well as in the desktop app). */
+/** Browse this computer's files through the local API (a browser can't give us local paths). */
 export function FileBrowser({ title, mode, exts, start, onPick, onClose }: {
   title: string; mode: "file" | "dir"; exts?: string[]; start?: string; onPick: (path: string) => void; onClose: () => void;
 }) {

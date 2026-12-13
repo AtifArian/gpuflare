@@ -439,7 +439,10 @@ def cancel(run: dict) -> str:
         return st
     for cid in cur["calls"]:
         modal.FunctionCall.from_id(cid).cancel()
-    state.update(run["id"], state="cancelled", finished=time.time())
+    now = time.time()
+    ran = min(max(now - cur.get("spawned", now), 0), cur.get("timeout") or now)
+    # a stopped run was still billed for the time it ran; without this it shows as $0.00
+    state.update(run["id"], state="cancelled", finished=now, cost=round(len(cur["calls"]) * ran * rate(cur["gpu"]), 4))
     return "cancelled"
 
 
@@ -447,9 +450,13 @@ class LogStream:
     """Iterator over a run's log lines that can be closed from another thread (stops the subprocess)."""
 
     def __init__(self, run: dict):
-        self._p = subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", run["app_id"]],
+        follow = ["--follow"] if run.get("state") == "running" else []      # without it Modal prints once and quits
+        self._p = subprocess.Popen([sys.executable, "-m", "modal", "app", "logs", run["app_id"], *follow],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   encoding="utf-8", errors="replace")
+                                   encoding="utf-8", errors="replace",
+                                   # piped, Windows gives the CLI cp1252, which cannot print Modal's progress bars,
+                                   # and Python holds output back in a buffer
+                                   env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
 
     def __iter__(self):
         try:

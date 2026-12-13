@@ -1,4 +1,4 @@
-"""`gpuflare serve`: run the API as a sidecar process (Tauri) or for the browser dashboard.
+"""`gpuflare serve`: run the local API, with or without the browser dashboard.
 
 Contract (docs/api-plan.md section 6):
 - token comes from the GPUFLARE_TOKEN environment variable, never argv;
@@ -31,7 +31,7 @@ def serve(host: str = "127.0.0.1", port: int = 0, allow_origins: list[str] | Non
         import uvicorn
         from .api import create_app
     except ImportError as e:
-        raise GpuflareError("ui_not_installed", 'The API needs extra packages: pip install "gpuflare[ui]"') from e
+        raise GpuflareError("ui_not_installed", "fastapi or uvicorn is missing. Reinstall gpuflare: pipx reinstall gpuflare") from e
     token = os.environ.get(TOKEN_ENV, "")
     if ui and not token:
         token = secrets.token_urlsafe(24)
